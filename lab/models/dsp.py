@@ -97,24 +97,30 @@ class OversamplerSpec:
         return self.stages[1]
 
 
+# Offline 2x stages run polyphase (scipy upfirdn), so the zero-stuffed or
+# discarded samples cost nothing. Outputs match a causal FIR on the full-rate
+# signal exactly.
+
+
 def up2(x: np.ndarray, h: np.ndarray) -> np.ndarray:
-    z = np.zeros(2 * len(x))
-    z[::2] = 2.0 * x
-    return fir(z, h)
+    return signal.upfirdn(2.0 * h, x, up=2)[: 2 * len(x)]
 
 
 def up2_adjoint(g: np.ndarray, h: np.ndarray) -> np.ndarray:
-    return 2.0 * fir_adjoint(g, h)[::2]
+    n = len(g)
+    r = np.concatenate([[0.0], g[::-1]])
+    return 2.0 * signal.upfirdn(h, r, down=2)[1: n // 2 + 1][::-1].copy()
 
 
 def down2(v: np.ndarray, h: np.ndarray) -> np.ndarray:
-    return fir(v, h)[::2]
+    return signal.upfirdn(h, v, down=2)[: (len(v) + 1) // 2]
 
 
 def down2_adjoint(g: np.ndarray, h: np.ndarray, n: int) -> np.ndarray:
-    z = np.zeros(n)
-    z[::2] = g
-    return fir_adjoint(z, h)
+    u = signal.upfirdn(h, g[::-1], up=2)
+    if n % 2 == 0:
+        u = np.concatenate([[0.0], u])
+    return u[:n][::-1].copy()
 
 
 def up(x, spec: OversamplerSpec):

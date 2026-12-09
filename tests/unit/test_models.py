@@ -64,3 +64,20 @@ def test_recurrent_numpy_matches_training_framework():
     ro = h[0].numpy() @ m.w_out.T + m.b_out
     want = m.skip[0] * x + ro[:, 0] + x * ro[:, 1]
     assert np.max(np.abs(m.process(x, block=64) - want)) < 1e-10
+
+
+@pytest.mark.parametrize("n", [1000, 1001])
+def test_resampler_adjoints_and_fir_equivalence(n):
+    from lab.models import dsp as d
+    rng = np.random.default_rng(n)
+    spec = d.OversamplerSpec(48000, 16)
+    for h in spec.stages:
+        v = rng.standard_normal(n)
+        np.testing.assert_allclose(d.down2(v, h), d.fir(v, h)[::2], atol=1e-12)
+        g = rng.standard_normal((n + 1) // 2)
+        assert abs(g @ d.down2(v, h) - d.down2_adjoint(g, h, n) @ v) < 1e-9
+        x = rng.standard_normal(n // 2)
+        z = np.zeros(2 * len(x)); z[::2] = 2 * x
+        np.testing.assert_allclose(d.up2(x, h), d.fir(z, h), atol=1e-12)
+        gu = rng.standard_normal(2 * len(x))
+        assert abs(gu @ d.up2(x, h) - d.up2_adjoint(gu, h) @ x) < 1e-9

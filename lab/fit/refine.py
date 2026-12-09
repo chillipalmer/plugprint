@@ -4,6 +4,8 @@ stalls, or the compute budget runs out."""
 from __future__ import annotations
 
 import time
+
+import numpy as np
 from dataclasses import dataclass, field, replace
 
 from ..capture import Capture
@@ -31,7 +33,21 @@ class FitResult:
     seconds: float = 0.0
 
 
-def schedule(profile: dict, fs: int, quick: bool = False):
+def blocks_dc(measurement, even_floor: float = 1e-3, ratio: float = 0.01) -> bool:
+    """True when the target makes clear even-order distortion but no matching
+    DC: a memoryless curve that makes a second harmonic also makes DC of the
+    same order, so near-zero DC means a DC blocker after the curve."""
+    evidence = []
+    for a in measurement.tones.values():
+        h = np.asarray(a["harmonics"])
+        if len(h) < 2 or not np.isfinite(h[1]) or abs(h[0]) == 0:
+            continue
+        if abs(h[1]) > even_floor * abs(h[0]):
+            evidence.append(abs(a["dc"]) / abs(h[1]))
+    return bool(evidence) and max(evidence) < ratio
+
+
+def schedule(profile: dict, fs: int, quick: bool = False, zero_dc: bool = False):
     """Rounds of increasing capacity for the family the profile calls for."""
     if profile["linear"]:
         base = taps_for(profile["memory_seconds"], fs)
@@ -44,7 +60,7 @@ def schedule(profile: dict, fs: int, quick: bool = False):
                              rec.RNNConfig(hidden=32, steps=2 * steps, lr=1e-3, seed=2)]
     b = min(taps_for(profile["memory_seconds"], fs, minimum=1024), 4096)
     secs, iters = (8.0, 10) if quick else (16.0, 30)
-    return "wiener_hammerstein", [
+    rounds = [
         WHConfig(branches=1, coefs=48, a_taps=128, b_taps=b, fit_seconds=secs, iterations=iters),
         WHConfig(branches=1, coefs=48, a_taps=64, b_taps=b, fit_seconds=secs, iterations=iters, init="wiener"),
         WHConfig(branches=2, coefs=48, a_taps=64, b_taps=min(b, 2048), fit_seconds=secs, iterations=iters,
@@ -52,6 +68,7 @@ def schedule(profile: dict, fs: int, quick: bool = False):
         WHConfig(branches=2, coefs=64, a_taps=128, b_taps=min(b, 2048), fit_seconds=2 * secs,
                  iterations=2 * iters, seed=3, init="wiener"),
     ]
+    return "wiener_hammerstein", [replace(r, zero_dc=zero_dc) for r in rounds]
 
 
 def refine(capture: Capture, budget_s: float = 7200.0, quick: bool = False, progress=None) -> FitResult:
@@ -60,7 +77,7 @@ def refine(capture: Capture, budget_s: float = 7200.0, quick: bool = False, prog
     fs = capture.record["render"]["sample_rate_hz"]
     view = DatasetView(capture.record["splits"], "fit")
     target = CLONE["esr"]["linear" if prof["linear"] else "nonlinear"]
-    family, rounds = schedule(prof, fs, quick)
+    family, rounds = schedule(prof, fs, quick, zero_dc=blocks_dc(capture.measurement))
     latency = OversamplerSpec(fs, rounds[0].oversampling).latency if family == "wiener_hammerstein" else 0
     train = aligned_pairs(view, "train", latency)
     dev = aligned_pairs(view, "dev", latency)

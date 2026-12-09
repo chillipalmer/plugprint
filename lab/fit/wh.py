@@ -35,6 +35,8 @@ class WHConfig:
     #: and zeros to the pre filter; "hammerstein" starts with an identity pre
     #: filter; "wiener" puts the whole approximation before the curve
     init: str = "split"
+    #: constrain every post filter to zero DC gain (the target blocks DC)
+    zero_dc: bool = False
 
 
 # Curve range relative to the largest value seen in training; beyond it the
@@ -113,20 +115,22 @@ def _solve_coefs(branches, data, spec, ridge=1e-10, smooth=1e-9, unsupported=1e-
         i += len(br.coef)
 
 
-def _solve_post(branches, data, spec, taps, iterations=80, tol=1e-12):
+def _solve_post(branches, data, spec, taps, iterations=80, tol=1e-12, zero_dc=False):
     """Least-squares post filters given the curves, warm started from the
     current filters."""
     vs = [[_forward_branch(br, x, spec)[3] for br in branches] for x, _, _ in data]
     start = [np.pad(br.b[:taps], (0, max(0, taps - len(br.b)))) for br in branches]
-    for br, b in zip(branches, _masked_fir_ls(vs, data, start, iterations, tol)):
+    for br, b in zip(branches, _masked_fir_ls(vs, data, start, iterations, tol, zero_dc)):
         br.b = b
 
 
-def _masked_fir_ls(vs, data, start, iterations=80, tol=1e-12):
+def _masked_fir_ls(vs, data, start, iterations=80, tol=1e-12, zero_dc=False):
     """Solve y ~ sum_i fir(v_i, b_i) over the scored samples exactly, by
-    conjugate gradients on the normal equations."""
+    conjugate gradients on the normal equations. With zero_dc every b_i is
+    held to zero sum (projected CG)."""
     taps = len(start[0])
     nb = len(start)
+    project = (lambda bs: [b - b.mean() for b in bs]) if zero_dc else (lambda bs: bs)
 
     def forward(bs):
         return [sum(dsp.fir(v, b) for v, b in zip(vchunk, bs)) * mask
@@ -140,11 +144,11 @@ def _masked_fir_ls(vs, data, start, iterations=80, tol=1e-12):
         return out
 
     def normal(bs):
-        return adjoint(forward(bs))
+        return project(adjoint(forward(bs)))
 
     dot = lambda p, q: float(sum(np.dot(a, b) for a, b in zip(p, q)))
-    bs = [b.copy() for b in start]
-    rhs = adjoint([y * mask for _, y, mask in data])
+    bs = project([b.copy() for b in start])
+    rhs = project(adjoint([y * mask for _, y, mask in data]))
     r = [g - h for g, h in zip(rhs, normal(bs))]
     p = [ri.copy() for ri in r]
     rr = dot(r, r)
@@ -285,7 +289,7 @@ def fit_wh(train_pairs, sample_rate: int, cfg: WHConfig, progress=None) -> WHMod
             _normalise(br)
         set_ranges(branches)
         _solve_coefs(branches, data, spec)
-        _solve_post(branches, data, spec, cfg.b_taps)
+        _solve_post(branches, data, spec, cfg.b_taps, zero_dc=cfg.zero_dc)
         _solve_coefs(branches, data, spec)
 
     def fresh(first_a):

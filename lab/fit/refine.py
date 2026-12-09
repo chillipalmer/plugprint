@@ -26,6 +26,9 @@ MARGIN = 0.25
 # structure is essentially exact: the ESR threshold alone is loose enough
 # that a one-branch model can meet it while missing a second branch.
 STRUCTURE_ESR = 1e-5
+# Level-dependent curve rounds after the first reuse its detector and cost
+# minutes, and a dev ESR near 1e-5 still leaves loud harmonics a few dB out.
+DYNAMIC_STRUCTURE_ESR = 1e-6
 
 
 @dataclass
@@ -169,7 +172,8 @@ def refine(capture: Capture, budget_s: float = 7200.0, quick: bool = False, prog
         if best is None or score < best[0]:
             best = (score, model)
         history.append(best[0])
-        goal = (min(MARGIN * target, STRUCTURE_ESR) if family in ("wiener_hammerstein", "dynamic_curve")
+        structure = {"wiener_hammerstein": STRUCTURE_ESR, "dynamic_curve": DYNAMIC_STRUCTURE_ESR}
+        goal = (min(MARGIN * target, structure[family]) if family in structure
                 else MARGIN * target)
         if best[0] <= goal:
             result.stop_reason = "dev ESR meets the threshold with margin"

@@ -37,10 +37,11 @@ def schedule(profile: dict, fs: int, quick: bool = False):
         base = taps_for(profile["memory_seconds"], fs)
         return "fir", [{"taps": base}, {"taps": min(base * 2, 1 << 15)}, {"taps": min(base * 4, 1 << 15)}]
     if profile["memory"] == "long" and rec.available():
-        steps = 150 if quick else 600
-        return "recurrent", [rec.RNNConfig(hidden=16, steps=steps), rec.RNNConfig(hidden=24, steps=steps),
-                             rec.RNNConfig(hidden=32, steps=2 * steps), rec.RNNConfig(hidden=32, steps=2 * steps,
-                                                                                      lr=1e-3)]
+        steps = 300 if quick else 2000
+        return "recurrent", [rec.RNNConfig(hidden=16, steps=steps, lr=2e-3),
+                             rec.RNNConfig(hidden=24, steps=steps, lr=2e-3, seed=1),
+                             rec.RNNConfig(hidden=24, steps=2 * steps, lr=1e-3, seed=1),
+                             rec.RNNConfig(hidden=32, steps=2 * steps, lr=1e-3, seed=2)]
     b = min(taps_for(profile["memory_seconds"], fs, minimum=1024), 4096)
     secs, iters = (8.0, 10) if quick else (16.0, 30)
     return "wiener_hammerstein", [

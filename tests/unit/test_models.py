@@ -44,15 +44,15 @@ def test_fir_model_block_invariant():
 
 def _rnn(hidden=4, seed=0):
     rng = np.random.default_rng(seed)
-    return RecurrentModel(48000, rng.normal(0, .5, (3 * hidden, 1)), rng.normal(0, .5, (3 * hidden, hidden)),
+    return RecurrentModel(48000, rng.normal(0, .5, (3 * hidden, 2)), rng.normal(0, .5, (3 * hidden, hidden)),
                           rng.normal(0, .1, 3 * hidden), rng.normal(0, .1, 3 * hidden),
-                          rng.normal(0, .5, (1, hidden)), np.zeros(1), np.ones(1))
+                          rng.normal(0, .5, (2, hidden)), rng.normal(0, .1, 2), np.ones(1))
 
 
 def test_recurrent_numpy_matches_training_framework():
     torch = pytest.importorskip("torch")
     m = _rnn()
-    gru = torch.nn.GRU(1, 4, batch_first=True).double()
+    gru = torch.nn.GRU(2, 4, batch_first=True).double()
     with torch.no_grad():
         gru.weight_ih_l0.copy_(torch.tensor(m.w_ih))
         gru.weight_hh_l0.copy_(torch.tensor(m.w_hh))
@@ -60,6 +60,7 @@ def test_recurrent_numpy_matches_training_framework():
         gru.bias_hh_l0.copy_(torch.tensor(m.b_hh))
     x = np.random.default_rng(3).standard_normal(500) * 0.3
     with torch.no_grad():
-        h, _ = gru(torch.tensor(x).view(1, -1, 1))
-    want = (h[0].numpy() @ m.w_out.T)[:, 0] + m.b_out[0] + m.skip[0] * x
+        h, _ = gru(torch.tensor(np.stack([x, x * x], axis=1)).view(1, -1, 2))
+    ro = h[0].numpy() @ m.w_out.T + m.b_out
+    want = m.skip[0] * x + ro[:, 0] + x * ro[:, 1]
     assert np.max(np.abs(m.process(x, block=64) - want)) < 1e-10

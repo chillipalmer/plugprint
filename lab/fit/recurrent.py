@@ -44,13 +44,16 @@ def fit_recurrent(train_pairs, sample_rate: int, cfg: RNNConfig, init: Recurrent
     class Net(torch.nn.Module):
         def __init__(self):
             super().__init__()
-            self.gru = torch.nn.GRU(1, cfg.hidden, batch_first=True)
-            self.out = torch.nn.Linear(cfg.hidden, 1)
+            self.gru = torch.nn.GRU(2, cfg.hidden, batch_first=True)
+            self.out = torch.nn.Linear(cfg.hidden, 2)
+            torch.nn.init.zeros_(self.out.weight)
+            torch.nn.init.zeros_(self.out.bias)
             self.skip = torch.nn.Parameter(torch.ones(1))
 
         def forward(self, x):
-            h, _ = self.gru(x)
-            return self.out(h) + self.skip * x
+            h, _ = self.gru(torch.cat([x, x * x], dim=-1))
+            ro = self.out(h)
+            return self.skip * x + ro[..., :1] + x * ro[..., 1:]
 
     net = Net()
     if init is not None:

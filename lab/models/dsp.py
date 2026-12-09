@@ -79,13 +79,17 @@ class OversamplerSpec:
             raise ValueError("oversampling factor must be a power of two")
         self.factor = factor
         self.stages = [halfband(fs * 2 ** s, passband_hz, stop_db) for s in range(stages)]
-        # Delay in samples at the highest rate; a leading zero on the last
-        # stage adds one such sample. Pad until it is a whole base sample.
-        def hi_delay():
-            return sum((len(h) - 1) * 2 ** (stages - s - 1) for s, h in enumerate(self.stages))
-        while hi_delay() % factor:
-            self.stages[-1] = np.concatenate([[0.0], self.stages[-1]])
-        self.latency = hi_delay() // factor
+        # Round-trip delay in samples at the highest rate: each symmetric stage
+        # filter delays by (L - 1) / 2 at its own rate, once going up and once
+        # coming down. Leading zeros on the last stage add one top-rate sample
+        # each way, so two per zero; pad until the delay is whole base samples.
+        base = sum((len(h) - 1) * 2 ** (stages - s - 1) for s, h in enumerate(self.stages))
+        pad = 0
+        while (base + 2 * pad) % factor:
+            pad += 1
+        if pad:
+            self.stages[-1] = np.concatenate([np.zeros(pad), self.stages[-1]])
+        self.latency = (base + 2 * pad) // factor
 
     # Two-stage names kept for readability in the 4x case.
     @property

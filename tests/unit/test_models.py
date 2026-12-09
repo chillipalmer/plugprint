@@ -81,3 +81,16 @@ def test_resampler_adjoints_and_fir_equivalence(n):
         np.testing.assert_allclose(d.up2(x, h), d.fir(z, h), atol=1e-12)
         gu = rng.standard_normal(2 * len(x))
         assert abs(gu @ d.up2(x, h) - d.up2_adjoint(gu, h) @ x) < 1e-9
+
+
+@pytest.mark.parametrize("factor", [2, 4, 8, 16])
+def test_oversampler_round_trip_delay_matches_latency(factor):
+    from lab.models import dsp as d
+    spec = d.OversamplerSpec(48000, factor)
+    x = np.zeros(4000)
+    x[100] = 1.0
+    y = d.down(d.up(x, spec), spec)
+    assert int(np.argmax(np.abs(y))) - 100 == spec.latency
+    # Symmetric about the peak: the delay is exact, not rounded.
+    p = 100 + spec.latency
+    np.testing.assert_allclose(y[p - 20:p], y[p + 20:p:-1], atol=1e-12)

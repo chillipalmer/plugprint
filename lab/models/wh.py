@@ -53,4 +53,4 @@ class WHModel(Model):
             if a.shape != (c["a_taps"],) or coef.shape != (c["coefs"],) or b.shape != (c["b_taps"],):
                 raise ValueError("Wiener-Hammerstein tensor shapes do not match the manifest")
             branches.append({"a": a, "coef": coef, "r": c["r"], "b": b})
-        return cls(sample_rate, branches, int(config.get("oversampling", 4)))
+        return cls(sample_rate, branches, int(config.get("oversampling", OVERSAMPLE)))

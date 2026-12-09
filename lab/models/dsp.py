@@ -10,7 +10,7 @@ import math
 import numpy as np
 from scipy import signal
 
-OVERSAMPLE = 4
+OVERSAMPLE = 16
 
 
 # ---------------------------------------------------------------- FIR

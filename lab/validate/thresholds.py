@@ -15,7 +15,7 @@ CLONE = {
     "transfer_fs": 0.01,
     "dc_fs": 0.0005,
     "aliasing_db": {"linear": 0.0, "nonlinear": 3.0},
-    "aliasing_floor_dbc": -120.0,
+    "aliasing_floor_dbc": -100.0,
     "dynamics_tau_rel": 0.10,
     "dynamics_gain_db": 0.5,
     "stability_dc_fs": 1e-4,

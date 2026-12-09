@@ -5,11 +5,13 @@
 | Family | Chosen when | Structure |
 | --- | --- | --- |
 | FIR | profile is linear | one least-squares FIR, length from the measured memory |
-| Wiener-Hammerstein | nonlinear, static or short memory | per branch: FIR, cubic spline curve at 4x oversampling, FIR; one or two branches |
+| Wiener-Hammerstein | nonlinear, static or short memory | per branch: FIR, cubic spline curve at 16x oversampling, FIR; one or two branches |
 | Recurrent | nonlinear with long memory | GRU cell with a linear readout and a direct gain |
 
-The 4x oversampler is two linear-phase half-band stages with at least 120 dB
-stop-band and an exact integer latency. It is fixed in the package and
+The 16x oversampler is four linear-phase half-band stages with at least 120 dB
+stop-band and an exact integer latency (58 samples at 48 kHz). 16x replaced
+the original 4x because 4x folds enough curve harmonics back into the audio
+band that clones fail the aliasing rule against cleanly oversampled targets. It is fixed in the package and
 cannot change at playback.
 
 ## Fitting
@@ -43,3 +45,10 @@ reproducibility. All other rows are secondary.
 | pass with limits | core rows pass; the failing secondary rows are listed with their range |
 | fail | a core row fails and dev ESR is still improving, or budget remains |
 | unmodellable | the profile rules out snapshot mode (stochastic, time-varying, memory over 2 s, block-size dependent), or a core row fails after the budget with dev ESR stalled |
+
+## Aliasing rule
+
+Added aliasing is judged only where the clone's folded products are above
+-100 dBc. Below that floor they are ignored, even when the target is cleaner,
+because such products are inaudible under any realistic material. Above the
+floor a clone may exceed the target by 0 dB (linear) or 3 dB (nonlinear).

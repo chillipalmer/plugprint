@@ -26,12 +26,14 @@ def level_balance(y: np.ndarray, fs: int, window_s: float = 0.02, floor: float =
 
 
 def chunks(pairs, seconds: float, chunk_s: float, context: int, fs: int, seed: int = 0,
-           balance: bool = False):
+           balance: bool = False, rank: str = "peak"):
     """Chunks of training pairs, each with `context` leading samples that are
     rendered but not scored. Returns (x, y, mask) triples.
 
     Half the chunks are the loudest of a random candidate pool, so the fit sees
-    the full level range; the rest are random.
+    the full level range; the rest are random. `rank` is "peak" or "rms": a
+    stateful target's level detector responds to sustained level, which
+    the peak alone does not find.
     """
     rng = np.random.default_rng(seed)
     n = int(chunk_s * fs)
@@ -42,7 +44,9 @@ def chunks(pairs, seconds: float, chunk_s: float, context: int, fs: int, seed: i
         x, _, first = pairs[k]
         hi = len(x) - n
         start = int(rng.integers(first, hi)) if hi > first else first
-        candidates.append((float(np.max(np.abs(x[start:start + n]))), k, start))
+        seg = x[start:start + n]
+        loudness = float(np.max(np.abs(seg))) if rank == "peak" else float(np.sqrt(np.mean(seg ** 2)))
+        candidates.append((loudness, k, start))
     loud = sorted(candidates, reverse=True)[: count // 2]
     rest = [c for c in candidates if c not in loud][: count - len(loud)]
     out = []

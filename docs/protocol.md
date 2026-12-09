@@ -41,7 +41,9 @@ different experiment, recorded as such.
    64-sample block, and repeat a noise burst at a 0.37 s offset.
 10. **Dataset**: train, dev and test segments, each after 1 s of warm-up.
     Test material comes from different generators and seeds, and the fit
-    stage cannot open it.
+    stage cannot open it. When the target passes the headroom check, every
+    other segment of each split is raised to a +6 dBFS peak, so sustained
+    loud levels (which the steady tones reach) are in the material too.
 
 ## Behaviour taxonomy
 

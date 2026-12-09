@@ -214,8 +214,8 @@ def fit_dynamic(train_pairs, sample_rate: int, cfg: DynConfig, progress=None,
     fs = sample_rate
     spec = dsp.OversamplerSpec(fs, cfg.oversampling) if cfg.oversampling > 1 else None
     context = int(cfg.context_s * fs) + (4 * spec.latency if spec else 0)
-    search = chunks(train_pairs, cfg.search_seconds, cfg.chunk_s, context, fs, cfg.seed)
-    data = chunks(train_pairs, cfg.fit_seconds, cfg.chunk_s, context, fs, cfg.seed, cfg.balance)
+    search = chunks(train_pairs, cfg.search_seconds, cfg.chunk_s, context, fs, cfg.seed, rank="rms")
+    data = chunks(train_pairs, cfg.fit_seconds, cfg.chunk_s, context, fs, cfg.seed, cfg.balance, rank="rms")
     r = RANGE_HEADROOM * max(float(np.max(np.abs(x))) for x, _, _ in search + data)
     if start is not None:
         power, ta, tr, d = start.power, start.attack_s, start.release_s, start.delay

@@ -44,14 +44,15 @@ class DatasetConfig:
 
 def _segment(family: str, seconds: float, seed: int, split: str, idx: int, top: float = 0.0) -> Signal:
     rng = np.random.default_rng(seed)
-    if family.startswith("level_walk"):
-        sig = _segment_base(family, seconds, seed, split, idx, rng)
-        if top > 0:
-            gain = 10 ** (top / 20)
-            sig.args["gain"] = gain
-            sig.samples = (sig.samples * gain).astype(np.float32)
-        return sig
-    return _segment_base(family, seconds, seed, split, idx, rng)
+    sig = _segment_base(family, seconds, seed, split, idx, rng)
+    if top > 0:
+        # Every family, not only the level walks, gets loud segments: a
+        # stateful target's detector responds to sustained level, and the
+        # measurement's steady tones reach this peak.
+        gain = 10 ** (top / 20)
+        sig.args["gain"] = gain
+        sig.samples = (sig.samples * gain).astype(np.float32)
+    return sig
 
 
 def _segment_base(family, seconds, seed, split, idx, rng) -> Signal:

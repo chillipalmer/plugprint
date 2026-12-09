@@ -94,3 +94,22 @@ def test_oversampler_round_trip_delay_matches_latency(factor):
     # Symmetric about the peak: the delay is exact, not rounded.
     p = 100 + spec.latency
     np.testing.assert_allclose(y[p - 20:p], y[p + 20:p:-1], atol=1e-12)
+
+
+def test_adapted_knots_gather_at_a_kink():
+    from lab.models import dsp as d
+    r = 1.0
+    u = np.linspace(-r, r, 4001)
+    target = np.clip(2 * u, -0.7, 0.7)
+    unit = None
+    for _ in range(3):
+        B = d.basis(u, 40, r, unit).toarray()
+        coef = np.linalg.lstsq(B, target, rcond=None)[0]
+        curve = d.CubicCurve(coef, r, unit)
+        err = np.max(np.abs(curve(u) - target)[np.abs(u) < 0.25])
+        unit = d.adapt_unit_knots(curve)
+        d.check_unit_knots(unit, 40)
+    first = np.max(np.abs(d.CubicCurve(np.linalg.lstsq(d.basis(u, 40, r).toarray(), target, rcond=None)[0], r)(u)
+                          - target)[np.abs(u) < 0.25])
+    assert err < first / 10
+    assert np.sum(np.abs(np.abs(unit * r) - 0.35) < 0.05) >= 8

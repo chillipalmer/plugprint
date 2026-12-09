@@ -203,12 +203,14 @@ class StreamOversampler:
 
 
 class CubicCurve:
-    """Static curve: cubic B-spline on [-r, r], linear beyond, with fixed knots."""
+    """Static curve: cubic B-spline on [-r, r], linear beyond. Knots are the
+    default sinh-warped set unless `unit` (inner knots on [-1, 1]) is given."""
 
-    def __init__(self, coef: np.ndarray, r: float):
+    def __init__(self, coef: np.ndarray, r: float, unit: np.ndarray | None = None):
         self.coef = np.asarray(coef, np.float64)
         self.r = float(r)
-        self.t = knots(len(self.coef), self.r)
+        self.unit = None if unit is None else np.asarray(unit, np.float64)
+        self.t = knots(len(self.coef), self.r, self.unit)
         from scipy.interpolate import BSpline
         self._s = BSpline(self.t, self.coef, 3, extrapolate=False)
         self._d = self._s.derivative()
@@ -230,20 +232,59 @@ class CubicCurve:
         d[u > self.r] = self.slope[1]
         return d
 
+    def second_derivative(self, u: np.ndarray) -> np.ndarray:
+        return self._s.derivative(2)(np.clip(u, -self.r, self.r))
+
 
 KNOT_WARP = 3.0
+#: share of the knots that follow the curve's curvature when knots adapt
+KNOT_ADAPT_SHARE = 0.5
 
 
-def knots(n_coef: int, r: float) -> np.ndarray:
-    """Clamped cubic knots on [-r, r], denser near zero (sinh warp) so small
+def warped_unit_knots(n_coef: int) -> np.ndarray:
+    """Default inner knots on [-1, 1], denser near zero (sinh warp) so small
     signals still span several spline pieces."""
     t = np.linspace(-1.0, 1.0, n_coef - 2)
-    inner = r * np.sinh(KNOT_WARP * t) / np.sinh(KNOT_WARP)
+    unit = np.sinh(KNOT_WARP * t) / np.sinh(KNOT_WARP)
+    unit[0], unit[-1] = -1.0, 1.0
+    return unit
+
+
+def check_unit_knots(unit: np.ndarray, n_coef: int) -> None:
+    if unit.shape != (n_coef - 2,) or unit[0] != -1.0 or unit[-1] != 1.0 or np.any(np.diff(unit) <= 0):
+        raise ValueError("spline knots must rise strictly from -1 to 1, one fewer than coefs - 1")
+
+
+def knots(n_coef: int, r: float, unit: np.ndarray | None = None) -> np.ndarray:
+    """Clamped cubic knots on [-r, r]."""
+    inner = r * (warped_unit_knots(n_coef) if unit is None else np.asarray(unit, np.float64))
     inner[0], inner[-1] = -r, r
     return np.concatenate([[-r] * 3, inner, [r] * 3])
 
 
-def basis(u: np.ndarray, n_coef: int, r: float):
+def adapt_unit_knots(curve: CubicCurve, share: float = KNOT_ADAPT_SHARE, grid: int = 8001,
+                     min_gap: float = 1e-4) -> np.ndarray:
+    """Move knots towards where the curve bends: mix the default warped
+    distribution with one whose density follows sqrt(|f''|), so kinks and
+    knees get short spline pieces and ringing away from them dies out."""
+    n = len(curve.coef)
+    base = warped_unit_knots(n)
+    w = np.linspace(-1.0, 1.0, grid)
+    cdf_base = np.interp(w, base, np.linspace(0.0, 1.0, n - 2))
+    dens = np.sqrt(np.abs(curve.second_derivative(w * curve.r)))
+    cdf_curv = np.concatenate([[0.0], np.cumsum(0.5 * (dens[1:] + dens[:-1]) * np.diff(w))])
+    if not np.isfinite(cdf_curv[-1]) or cdf_curv[-1] <= 0:
+        return base
+    cdf = (1 - share) * cdf_base + share * cdf_curv / cdf_curv[-1]
+    unit = np.interp(np.linspace(0.0, 1.0, n - 2), cdf, w)
+    for i in range(1, n - 2):           # keep pieces from collapsing
+        unit[i] = max(unit[i], unit[i - 1] + min_gap)
+    unit = np.minimum(unit, 1.0 - min_gap * np.arange(n - 3, -1, -1))
+    unit[0], unit[-1] = -1.0, 1.0
+    return unit
+
+
+def basis(u: np.ndarray, n_coef: int, r: float, unit: np.ndarray | None = None):
     """Sparse design matrix of the cubic B-spline basis at clipped u."""
     from scipy.interpolate import BSpline
-    return BSpline.design_matrix(np.clip(u, -r, r), knots(n_coef, r), 3)
+    return BSpline.design_matrix(np.clip(u, -r, r), knots(n_coef, r, unit), 3)

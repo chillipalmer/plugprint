@@ -59,3 +59,21 @@ def test_export_into_repository_refused():
     man = save_package(FIRModel(48000, np.ones(8)), capture=capture())
     with pytest.raises(PackageError):
         export_package(man["id"], records.REPO_ROOT / "exports")
+
+
+def test_wiener_hammerstein_with_adapted_knots_round_trips():
+    from lab.models import WHModel, dsp
+    rng = np.random.default_rng(2)
+    r = 1.5
+    unit = dsp.warped_unit_knots(24) ** 3          # any strictly rising set from -1 to 1
+    t = dsp.knots(24, r, unit)
+    br = {"a": np.r_[1.0, 0.1], "coef": np.clip(2 * np.linspace(-r, r, 24), -0.7, 0.7), "r": r,
+          "b": np.r_[1.0, -0.2], "knots": unit}
+    m = WHModel(48000, [br])
+    man = save_package(m, capture=capture())
+    assert man["config"]["branches"][0]["adapted_knots"]
+    _, m2 = load_package(man["id"])
+    np.testing.assert_array_equal(m2.branches[0]["knots"], unit)
+    x = 0.5 * rng.standard_normal(3000)
+    assert np.array_equal(m.process(x), m2.process(x))
+    assert len(t) == 24 + 4

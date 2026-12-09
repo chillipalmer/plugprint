@@ -37,6 +37,8 @@ class WHConfig:
     init: str = "split"
     #: constrain every post filter to zero DC gain (the target blocks DC)
     zero_dc: bool = False
+    #: move spline knots towards the curve's bends after each linear solve
+    adapt_knots: bool = True
 
 
 # Curve range relative to the largest value seen in training; beyond it the
@@ -45,14 +47,14 @@ RANGE_HEADROOM = 1.25
 
 
 class _Branch:
-    def __init__(self, a, coef, r, b):
-        self.a, self.coef, self.r, self.b = a, coef, r, b
+    def __init__(self, a, coef, r, b, unit=None):
+        self.a, self.coef, self.r, self.b, self.unit = a, coef, r, b, unit
 
 
 def _forward_branch(br: _Branch, x, spec):
     u = dsp.fir(x, br.a)
     U = dsp.up(u, spec)
-    curve = dsp.CubicCurve(br.coef, br.r)
+    curve = dsp.CubicCurve(br.coef, br.r, br.unit)
     V = curve(U)
     v = dsp.down(V, spec)
     return u, U, curve, v, dsp.fir(v, br.b)
@@ -60,7 +62,7 @@ def _forward_branch(br: _Branch, x, spec):
 
 def _features(br: _Branch, U, spec, n):
     """Columns: post-filtered, downsampled response of each spline basis function."""
-    B = dsp.basis(U, len(br.coef), br.r).tocsc()
+    B = dsp.basis(U, len(br.coef), br.r, br.unit).tocsc()
     cols = np.empty((n, len(br.coef)), np.float64)
     lo, hi = U < -br.r, U > br.r
     for j in range(len(br.coef)):
@@ -334,17 +336,33 @@ def fit_wh(train_pairs, sample_rate: int, cfg: WHConfig, progress=None) -> WHMod
         loss, grads = _loss_and_grad_a(branches, data, spec)
         return loss, np.concatenate(grads)
 
-    snapshot = lambda: [(br.a.copy(), br.coef.copy(), br.r, br.b.copy()) for br in branches]
+    def adapt(brs):
+        for br in brs:
+            br.unit = dsp.adapt_unit_knots(dsp.CubicCurve(br.coef, br.r, br.unit))
+        solve_linear_parts(brs)
+        return _loss_and_grad_a(brs, data, spec)[0]
+
+    if cfg.adapt_knots:
+        for k in range(2):
+            loss = adapt(branches)
+            say(f"wh knots {k + 1}/2: train ESR {loss:.3e}")
+            best_start = (loss, branches)
+
+    snapshot = lambda: [(br.a.copy(), br.coef.copy(), br.r, br.b.copy(),
+                         None if br.unit is None else br.unit.copy()) for br in branches]
     best = (best_start[0], snapshot())
     outer = max(1, cfg.iterations // 5)
     for it in range(1, outer + 1):
         theta0 = np.concatenate([br.a for br in branches])
         res = minimize(objective, theta0, jac=True, method="L-BFGS-B", options={"maxiter": 5})
         objective(res.x)
-        solve_linear_parts(branches)
-        loss = _loss_and_grad_a(branches, data, spec)[0]
+        if cfg.adapt_knots:
+            loss = adapt(branches)
+        else:
+            solve_linear_parts(branches)
+            loss = _loss_and_grad_a(branches, data, spec)[0]
         say(f"wh iteration {it}/{outer}: train ESR {loss:.3e}")
         if loss < best[0]:
             best = (loss, snapshot())
-    params = [{"a": a, "coef": c, "r": r, "b": b} for a, c, r, b in best[1]]
+    params = [{"a": a, "coef": c, "r": r, "b": b, "knots": u} for a, c, r, b, u in best[1]]
     return WHModel(sample_rate, params, cfg.oversampling)

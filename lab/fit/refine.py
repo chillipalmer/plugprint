@@ -21,6 +21,10 @@ from .wh import WHConfig, fit_wh
 # Dev ESR must beat the threshold by this factor before refinement stops,
 # because test material comes from other generators.
 MARGIN = 0.25
+# Wiener-Hammerstein rounds are cheap enough to keep going until the
+# structure is essentially exact: the ESR threshold alone is loose enough
+# that a one-branch model can meet it while missing a second branch.
+STRUCTURE_ESR = 1e-5
 
 
 @dataclass
@@ -109,7 +113,8 @@ def refine(capture: Capture, budget_s: float = 7200.0, quick: bool = False, prog
         if best is None or score < best[0]:
             best = (score, model)
         history.append(best[0])
-        if best[0] <= MARGIN * target:
+        goal = min(MARGIN * target, STRUCTURE_ESR) if family == "wiener_hammerstein" else MARGIN * target
+        if best[0] <= goal:
             result.stop_reason = "dev ESR meets the threshold with margin"
             break
         if len(history) > VERDICT["stall_rounds"]:

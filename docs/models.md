@@ -21,8 +21,17 @@ cannot change at playback.
 
 The refinement loop (`lab/fit/refine.py`) grows capacity round by round and
 scores each round on the dev split. It stops when dev ESR beats the threshold
-by a factor of four, when dev ESR improves by less than 10% over three
+by a factor of four (for Wiener-Hammerstein models, when it is also below
+1e-5, because a model can meet the loose nonlinear ESR threshold while
+missing structure), when dev ESR improves by less than 10% over three
 rounds, or when the compute budget runs out.
+
+Wiener-Hammerstein starts come from the quietest measured sweep: at -48 dBFS
+the target is nearly linear, so a rational fit recovers the poles and zeros
+of its filters, and every allocation of them to the pre filter is tried.
+Spline knots then move towards the curve's bends, and post filters are held
+to zero DC gain when the tone measurements show a DC blocker after the
+curve.
 
 Wiener-Hammerstein fits start from every allocation of the best linear
 approximation's poles and zeros to the pre filter, then alternate exact least

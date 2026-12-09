@@ -114,6 +114,11 @@ def refine(capture: Capture, budget_s: float = 7200.0, quick: bool = False, prog
     history: list[float] = []
     result = FitResult(None, rounds[0][0])
     for i, (family, cfg) in enumerate(rounds, 1):
+        if best is not None and family != best[1].family and best[0] <= MARGIN * target:
+            # A fallback family is only worth its cost when the current one
+            # misses the threshold.
+            result.stop_reason = "dev ESR meets the threshold with margin"
+            break
         say(f"round {i}: {family} {cfg}")
         train, dev = split_pairs(_latency(family, cfg, fs))
         if family == "fir":

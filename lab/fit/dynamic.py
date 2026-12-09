@@ -125,8 +125,13 @@ def fit_dynamic(train_pairs, sample_rate: int, cfg: DynConfig, progress=None,
     search = chunks(train_pairs, cfg.search_seconds, cfg.chunk_s, context, fs, cfg.seed)
     data = chunks(train_pairs, cfg.fit_seconds, cfg.chunk_s, context, fs, cfg.seed)
     r = RANGE_HEADROOM * max(float(np.max(np.abs(x))) for x, _, _ in search + data)
-    if start is not None and start.oversampling == cfg.oversampling:
+    if start is not None:
         power, ta, tr, d = start.power, start.attack_s, start.release_s, start.delay
+        if start.oversampling == 1 and spec:
+            # The pairs are delayed for the oversampled model; undo that.
+            pl = spec.latency
+            data = [(x[:len(x) - pl], y[pl:], m[pl:]) for x, y, m in data]
+            spec = None
         lo, hi = _range(data, power, ta, tr, fs)
         rows = (_os_rows(data, power, ta, tr, d, cfg, fs, r, lo, hi, spec) if spec else
                 [(tensor_columns(*design(x, _levels(x, power, ta, tr, fs), cfg.input_coefs, cfg.level_coefs,
@@ -134,7 +139,7 @@ def fit_dynamic(train_pairs, sample_rate: int, cfg: DynConfig, progress=None,
         coef, esr = _solve(rows, cfg.input_coefs, cfg.level_coefs)
         say(f"dynamic surface (detector kept): train ESR {esr:.3e}")
         return DynamicCurveModel(fs, power=power, attack_s=ta, release_s=tr, delay=d, r=r, level_lo=lo,
-                                 level_hi=hi, coef=coef, oversampling=cfg.oversampling)
+                                 level_hi=hi, coef=coef, oversampling=start.oversampling)
 
     # 1. Grid over detector settings at the base rate. The base-rate surface
     # cannot match an oversampled target's latency, so search on data shifted
@@ -211,5 +216,17 @@ def fit_dynamic(train_pairs, sample_rate: int, cfg: DynConfig, progress=None,
     coef, esr = _solve(_os_rows(data, power, ta, tr, coarse, cfg, fs, r, lo, hi, spec),
                        cfg.input_coefs, cfg.level_coefs)
     say(f"dynamic surface: train ESR {esr:.3e}")
-    return DynamicCurveModel(fs, power=power, attack_s=ta, release_s=tr, delay=coarse, r=r, level_lo=lo,
-                             level_hi=hi, coef=coef, oversampling=cfg.oversampling)
+    os_model = DynamicCurveModel(fs, power=power, attack_s=ta, release_s=tr, delay=coarse, r=r, level_lo=lo,
+                                 level_hi=hi, coef=coef, oversampling=cfg.oversampling)
+    # A target that does not band-limit its output (no oversampling inside)
+    # keeps content between the passband edge and fs / 2 that the
+    # oversampled model removes; the base-rate model keeps it. Score both.
+    shifted = [(x[:len(x) - lat], y[lat:], m[lat:]) for x, y, m in data]
+    rows = [(tensor_columns(*design(x, _levels(x, power, ta, tr, fs), cfg.input_coefs, cfg.level_coefs,
+                                    r, lo, hi)), y, m) for x, y, m in shifted]
+    coef1, esr1 = _solve(rows, cfg.input_coefs, cfg.level_coefs)
+    say(f"dynamic surface at the base rate: train ESR {esr1:.3e}")
+    if esr1 < esr:
+        return DynamicCurveModel(fs, power=power, attack_s=ta, release_s=tr, delay=0, r=r, level_lo=lo,
+                                 level_hi=hi, coef=coef1, oversampling=1)
+    return os_model

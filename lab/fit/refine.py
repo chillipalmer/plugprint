@@ -128,6 +128,8 @@ def refine(capture: Capture, budget_s: float = 7200.0, quick: bool = False, prog
             model = fit_dynamic(train, fs, cfg, progress=say, start=prev)
         else:
             model = fit_wh(train, fs, cfg, progress=say, linear_ir=quiet_ir(capture.measurement))
+        if model.latency != _latency(family, cfg, fs):
+            dev = split_pairs(model.latency)[1]      # the fit chose another rate
         score = dev_esr(model, dev)
         say(f"round {i}: dev ESR {score:.3e}")
         if best is None or score < best[0]:

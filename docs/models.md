@@ -6,7 +6,8 @@
 | --- | --- | --- |
 | FIR | profile is linear | one least-squares FIR, length from the measured memory |
 | Wiener-Hammerstein | nonlinear, static or short memory | per branch: FIR, cubic spline curve at 16x oversampling, FIR; one or two branches |
-| Recurrent | nonlinear with long memory | GRU cell with a linear readout and a direct gain |
+| Level-dependent curve | nonlinear with long memory | peak or RMS level detector with attack and release, then a cubic spline surface F(x, level) = x * S(x, level) + D(level); optionally 16x oversampled |
+| Recurrent | long memory that the level-dependent curve does not describe | GRU cell with a linear readout and a direct gain |
 
 The 16x oversampler is four linear-phase half-band stages with at least 120 dB
 stop-band and an exact integer latency (71 samples at 48 kHz). The
@@ -21,7 +22,7 @@ cannot change at playback.
 
 The refinement loop (`lab/fit/refine.py`) grows capacity round by round and
 scores each round on the dev split. It stops when dev ESR beats the threshold
-by a factor of four (for Wiener-Hammerstein models, when it is also below
+by a factor of four (for Wiener-Hammerstein and level-dependent curve models, when it is also below
 1e-5, because a model can meet the loose nonlinear ESR threshold while
 missing structure), when dev ESR improves by less than 10% over three
 rounds, or when the compute budget runs out.
@@ -32,6 +33,15 @@ of its filters, and every allocation of them to the pre filter is tried.
 Spline knots then move towards the curve's bends, and post filters are held
 to zero DC gain when the tone measurements show a DC blocker after the
 curve.
+
+Level-dependent curve fits search the detector's attack and release on a
+grid at the base rate, polish the best few, then re-rank and polish them
+through the oversampler, where an oversampled target's aliasing no longer
+hides the detector. The base-rate surface is kept instead when it fits
+better (a target that does not band-limit its output). A second round keeps
+the detector and fits a gain that depends on level only, as a compressor's
+does; its level knots can gather into a corner at a searched knee position,
+so a hard knee fits without ringing either side of it.
 
 Wiener-Hammerstein fits start from every allocation of the best linear
 approximation's poles and zeros to the pre filter, then alternate exact least

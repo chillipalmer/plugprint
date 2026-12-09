@@ -36,3 +36,24 @@ def test_package_round_trip(isolated_data_root):
     _, m2 = load_package(man["id"])
     x = 0.3 * np.random.default_rng(2).standard_normal(3000)
     assert np.array_equal(m.process(x), m2.process(x))
+
+
+def test_gain_only_fit_finds_a_hard_knee():
+    """A hard-knee gain (flat below -20 dB, 4:1 above) at a known detector:
+    the level-only gain with a searched corner fits it almost exactly."""
+    from lab.fit.dynamic import DynConfig, fit_dynamic
+    from lab.models.dynamic import level_db, smoothing
+    fs = 8000
+    rng = np.random.default_rng(3)
+    steps = np.repeat(10 ** (rng.uniform(-40, 0, 40) / 20), fs // 4)
+    x = steps * np.sin(2 * np.pi * 137.0 * np.arange(len(steps)) / fs)
+    env, _ = detector(x, 2, smoothing(0.005, fs), smoothing(0.12, fs))
+    over = np.maximum(level_db(env, 2) + 20.0, 0.0)
+    y = x * 10 ** (-0.75 * over / 20)
+    start = DynamicCurveModel(fs, power=2, attack_s=0.005, release_s=0.12, delay=0, r=1.0, level_lo=-60.0,
+                              level_hi=0.0, coef=np.zeros((9, 24)), oversampling=1)
+    cfg = DynConfig(input_coefs=8, level_coefs=24, fit_seconds=8, chunk_s=1.0, context_s=0.5, oversampling=1,
+                    gain_only=True)
+    m = fit_dynamic([(x, y, 0)], fs, cfg, start=start)
+    p = m.process(x)
+    assert np.sum((p - y)[fs:] ** 2) / np.sum(y[fs:] ** 2) < 1e-8

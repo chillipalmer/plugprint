@@ -306,7 +306,10 @@ def fit_wh(train_pairs, sample_rate: int, cfg: WHConfig, progress=None, linear_i
     say = progress or (lambda msg: None)
     spec = dsp.OversamplerSpec(sample_rate, cfg.oversampling)
     context = cfg.a_taps + cfg.b_taps + 4 * spec.latency
-    data = chunks(train_pairs, cfg.fit_seconds, cfg.chunk_s, context, sample_rate, cfg.seed, cfg.balance)
+    # Rank by RMS as well as peak: sustained loud tones are what drive a
+    # resonant pre filter to the curve's full range.
+    data = chunks(train_pairs, cfg.fit_seconds, cfg.chunk_s, context, sample_rate, cfg.seed, cfg.balance,
+                  rank="rms")
     rng = np.random.default_rng(cfg.seed)
 
     def set_ranges(branches):

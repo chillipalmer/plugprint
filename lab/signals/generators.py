@@ -142,7 +142,7 @@ def level_walk_noise(seconds: float, low_dbfs: float, high_dbfs: float, seed: in
 
 def tone_walk(seconds: float, low_dbfs: float, high_dbfs: float, seed: int, segment_s: float = 0.4,
               fs: int = FS) -> np.ndarray:
-    """One to three steady tones at random frequencies whose peak level jumps
+    """One to three steady tones at random frequencies (30 Hz to 12 kHz) whose peak level jumps
     every segment: low crest factor, so the RMS level reaches the peak level,
     as the measurement's steady tones do."""
     rng = np.random.default_rng(seed)
@@ -151,10 +151,14 @@ def tone_walk(seconds: float, low_dbfs: float, high_dbfs: float, seed: int, segm
     out = np.zeros(n)
     t = np.arange(seg) / fs
     for a in range(0, n, seg):
-        k = int(rng.integers(1, 4))
-        freqs = np.exp(rng.uniform(np.log(30.0), np.log(8000.0), k))
+        # Half the steps are a single tone, and a third sit in the top 3 dB:
+        # a resonant stage before a curve only reaches its full range with a
+        # loud tone near its resonance, as in the measurement.
+        k = 1 if rng.random() < 0.5 else int(rng.integers(2, 4))
+        freqs = np.exp(rng.uniform(np.log(30.0), np.log(12000.0), k))
         x = sum(np.sin(2 * np.pi * f * t + rng.uniform(0, 2 * np.pi)) for f in freqs)
-        x *= 10 ** (rng.uniform(low_dbfs, high_dbfs) / 20) / np.max(np.abs(x))
+        level = rng.uniform(high_dbfs - 3.0, high_dbfs) if rng.random() < 1 / 3 else rng.uniform(low_dbfs, high_dbfs)
+        x *= 10 ** (level / 20) / np.max(np.abs(x))
         out[a:a + seg] = x[: n - a]
     ramp = int(0.002 * fs)
     env = np.convolve(np.abs(out) > 0, np.ones(ramp) / ramp, mode="same")

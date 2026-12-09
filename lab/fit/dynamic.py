@@ -22,6 +22,7 @@ from .data import chunks
 # +/-15%) around its true release, with broad false basins elsewhere.
 ATTACK_GRID_S = (0.0005, 0.001, 0.002, 0.005, 0.01, 0.02, 0.05)
 RELEASE_GRID_S = tuple(float(v) for v in np.geomspace(0.002, 1.0, 35))
+OS_POLISH_ITER = 16
 POLISH_STARTS = 3
 RANGE_HEADROOM = 1.25
 LEVEL_SPAN_DB = 60.0
@@ -331,6 +332,28 @@ def fit_dynamic(train_pairs, sample_rate: int, cfg: DynConfig, progress=None,
             if 0 <= d <= spec.latency and score(d) < score(coarse):
                 coarse = d
     say(f"dynamic delay {coarse}: ESR {score(coarse):.3e}")
+
+    # 4. At the base rate an oversampled target's aliasing can hide the
+    # detector, so re-rank the polished candidates through the oversampler
+    # and polish the best there briefly.
+    def os_score(pw, a, b):
+        return _solve(_os_rows(short, pw, a, b, coarse, cfg, fs, r, *_range(short, pw, a, b, fs), spec),
+                      cfg.input_coefs, cfg.level_coefs, _shape(cfg))[1]
+
+    ranked = sorted((os_score(p_[1], p_[2], p_[3]) if p_[1:] != (power, ta, tr) else score(coarse), *p_[1:])
+                    for p_ in polished)
+    e0, pw, a0, b0 = ranked[0]
+    res = optimize.minimize(lambda v: os_score(pw, float(np.exp(v[0])), float(np.exp(v[1]))),
+                            np.log([a0, b0]), method="Nelder-Mead",
+                            options={"maxiter": OS_POLISH_ITER, "xatol": 0.01, "fatol": e0 * 1e-3})
+    if res.fun < e0:
+        e0, a0, b0 = float(res.fun), *(float(v) for v in np.exp(res.x))
+    if e0 < score(coarse):
+        power, ta, tr = pw, a0, b0
+        lo, hi = _range(data, power, ta, tr, fs)
+        tried = {coarse: e0}
+        say(f"dynamic oversampled polish: power {power}, attack {ta * 1e3:.2f} ms, "
+            f"release {tr * 1e3:.2f} ms, ESR {e0:.3e}")
     # The base-rate polish can drift, since that surface cannot match an
     # oversampled target exactly; keep the grid point if it is better here.
     grid_rows = _os_rows(short, power, best[2], best[3], coarse, cfg, fs, r, *_range(short, power, best[2], best[3], fs),

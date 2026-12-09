@@ -211,6 +211,7 @@ def _solve_adapted(build, cfg, r, lo, hi, say=None, passes=2):
 
 
 KINK_GAP = 1e-4
+KINK_MAX_ESR = 1e-3
 
 
 def _kink_unit(ke: int, w: float) -> np.ndarray:
@@ -231,6 +232,8 @@ def _try_kink(build, cfg, r, lo, hi, best, say=None):
     bends most and search the corner position; keep it only if it fits better."""
     from ..models.dynamic import surface
     esr0, coef, unit = best
+    if esr0 > KINK_MAX_ESR:
+        return best        # not a level-only gain: a corner will not rescue it
     w = np.linspace(0.0, 1.0, 2001)
     g = surface(np.full(len(w), 0.1 * r), lo + (hi - lo) * w, coef, r, lo, hi, unit)
     w0 = float(w[np.argmax(np.abs(np.gradient(np.gradient(g))))])

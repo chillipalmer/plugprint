@@ -47,6 +47,13 @@ def blocks_dc(measurement, even_floor: float = 1e-3, ratio: float = 0.01) -> boo
     return bool(evidence) and max(evidence) < ratio
 
 
+def quiet_ir(measurement):
+    """Impulse response from the quietest sweep, with the target's latency."""
+    if not measurement.sweeps:
+        return None
+    return measurement.sweeps[min(measurement.sweeps)], measurement.latency
+
+
 def schedule(profile: dict, fs: int, quick: bool = False, zero_dc: bool = False):
     """Rounds of increasing capacity for the family the profile calls for."""
     if profile["linear"]:
@@ -96,7 +103,7 @@ def refine(capture: Capture, budget_s: float = 7200.0, quick: bool = False, prog
                                       init=best[1] if best and best[1].hidden == cfg.hidden else None,
                                       progress=say)
         else:
-            model = fit_wh(train, fs, cfg, progress=say)
+            model = fit_wh(train, fs, cfg, progress=say, linear_ir=quiet_ir(capture.measurement))
         score = dev_esr(model, dev)
         say(f"round {i}: dev ESR {score:.3e}")
         if best is None or score < best[0]:

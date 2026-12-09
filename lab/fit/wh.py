@@ -44,6 +44,8 @@ class WHConfig:
 # Curve range relative to the largest value seen in training; beyond it the
 # curve continues linearly.
 RANGE_HEADROOM = 1.25
+# Curve/post-filter alternations once a start is chosen (screening uses 2).
+DEEP_ALTERNATIONS = 4
 
 
 class _Branch:
@@ -200,12 +202,14 @@ def _bla(data, taps):
     return _masked_fir_ls([[x] for x, _, _ in data], data, [np.zeros(taps)])[0]
 
 
-def _iir_fit(h_fir: np.ndarray, fs: float, order: int, iterations: int = 6):
+def _iir_fit(h_fir: np.ndarray, fs: float, order: int, iterations: int = 6, delay: int = 0):
     """Rational fit of an FIR's response, 20 Hz to 20 kHz (Steiglitz-McBride
-    style reweighting of Levy's linear least squares)."""
+    style reweighting of Levy's linear least squares). `delay` samples of pure
+    delay are removed in the frequency domain first, so band-limiting filters
+    with pre-ringing are not truncated."""
     f = np.geomspace(20.0, 20_000.0, 400)
     w = np.exp(-2j * np.pi * f / fs)
-    H = signal.freqz(h_fir, 1, worN=f, fs=fs)[1]
+    H = signal.freqz(h_fir, 1, worN=f, fs=fs)[1] * np.exp(2j * np.pi * f * delay / fs)
     powers = np.vander(w, order + 1, increasing=True)        # 1, z^-1, ...
     weight = np.ones(len(f))
     num = den = None
@@ -238,10 +242,11 @@ def _root_groups(roots: np.ndarray) -> list[np.ndarray]:
     return groups
 
 
-def split_candidates(bla: np.ndarray, fs: float, taps: int, order: int = 4, limit: int = 16) -> list[np.ndarray]:
+def split_candidates(bla: np.ndarray, fs: float, taps: int, order: int = 4, limit: int = 16,
+                     delay: int = 0) -> list[np.ndarray]:
     """Pre-filter candidates: every allocation of the BLA's pole and zero
     groups to the filter before the curve. Stable poles only."""
-    num, den = _iir_fit(bla, fs, order)
+    num, den = _iir_fit(bla, fs, order, delay=delay)
     # Coefficients are in powers of z^-1, which is numpy's descending order in z.
     zeros = list(np.roots(num)) if np.any(num) else []
     poles = list(np.roots(den))
@@ -272,7 +277,10 @@ def split_candidates(bla: np.ndarray, fs: float, taps: int, order: int = 4, limi
     return out
 
 
-def fit_wh(train_pairs, sample_rate: int, cfg: WHConfig, progress=None) -> WHModel:
+def fit_wh(train_pairs, sample_rate: int, cfg: WHConfig, progress=None, linear_ir=None) -> WHModel:
+    """linear_ir: optional (impulse response, delay) of the target measured at
+    a quiet level. Its poles and zeros seed the pre/post split far better than
+    a best linear approximation taken from loud, coloured training material."""
     from scipy.optimize import minimize
 
     say = progress or (lambda msg: None)
@@ -286,13 +294,21 @@ def fit_wh(train_pairs, sample_rate: int, cfg: WHConfig, progress=None) -> WHMod
             peak = max(float(np.max(np.abs(dsp.up(dsp.fir(x, br.a), spec)))) for x, _, _ in data)
             br.r = RANGE_HEADROOM * peak
 
-    def solve_linear_parts(branches):
+    def solve_linear_parts(branches, alternations=2):
+        # Curve and post filter are bilinear: alternate exact solves. Each
+        # round cuts the error several-fold until the pre filter limits it.
         for br in branches:
             _normalise(br)
         set_ranges(branches)
         _solve_coefs(branches, data, spec)
-        _solve_post(branches, data, spec, cfg.b_taps, zero_dc=cfg.zero_dc)
-        _solve_coefs(branches, data, spec)
+        for _ in range(alternations):
+            _solve_post(branches, data, spec, cfg.b_taps, zero_dc=cfg.zero_dc)
+            _solve_coefs(branches, data, spec)
+        if cfg.zero_dc:
+            # Zero-DC post filters make a constant curve offset unobservable;
+            # pin curve(0) = 0 so the clone does not start with a DC step.
+            for br in branches:
+                br.coef = br.coef - float(dsp.CubicCurve(br.coef, br.r, br.unit)(np.zeros(1))[0])
 
     def fresh(first_a):
         brs = []
@@ -312,10 +328,21 @@ def fit_wh(train_pairs, sample_rate: int, cfg: WHConfig, progress=None) -> WHMod
     # zeros to the pre filter, keep the best after one linear solve.
     # The oversampler's delay sits between the two filters; remove it so the
     # rational fit sees only the filters.
-    bla = _bla(data, cfg.b_taps)[spec.latency:]
-    candidates = split_candidates(bla, sample_rate, cfg.a_taps) if cfg.init == "split" else []
+    bla_full = _bla(data, cfg.b_taps)
+    bla = bla_full[spec.latency:]
+    if cfg.init != "split":
+        candidates = []
+    elif linear_ir is not None:
+        candidates = split_candidates(np.asarray(linear_ir[0], float), sample_rate, cfg.a_taps,
+                                      delay=int(linear_ir[1]))
+    else:
+        candidates = split_candidates(bla_full, sample_rate, cfg.a_taps, delay=spec.latency)
     if cfg.init == "wiener":
-        candidates = [bla[:cfg.a_taps]]
+        if linear_ir is not None:
+            h, d = np.asarray(linear_ir[0], float), int(linear_ir[1])
+            candidates = [h[d:d + cfg.a_taps]]
+        else:
+            candidates = [bla[:cfg.a_taps]]
     candidates = candidates or [np.r_[1.0, np.zeros(cfg.a_taps - 1)]]
     best_start = None
     for i, a0 in enumerate(candidates):
@@ -339,7 +366,7 @@ def fit_wh(train_pairs, sample_rate: int, cfg: WHConfig, progress=None) -> WHMod
     def adapt(brs):
         for br in brs:
             br.unit = dsp.adapt_unit_knots(dsp.CubicCurve(br.coef, br.r, br.unit))
-        solve_linear_parts(brs)
+        solve_linear_parts(brs, DEEP_ALTERNATIONS)
         return _loss_and_grad_a(brs, data, spec)[0]
 
     if cfg.adapt_knots:
@@ -359,7 +386,7 @@ def fit_wh(train_pairs, sample_rate: int, cfg: WHConfig, progress=None) -> WHMod
         if cfg.adapt_knots:
             loss = adapt(branches)
         else:
-            solve_linear_parts(branches)
+            solve_linear_parts(branches, DEEP_ALTERNATIONS)
             loss = _loss_and_grad_a(branches, data, spec)[0]
         say(f"wh iteration {it}/{outer}: train ESR {loss:.3e}")
         if loss < best[0]:

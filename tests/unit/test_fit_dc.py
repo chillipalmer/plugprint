@@ -25,3 +25,20 @@ def test_zero_dc_least_squares_keeps_zero_sum():
     b = _masked_fir_ls([[x]], data, [np.r_[1.0, np.zeros(7)]], zero_dc=True)[0]
     assert abs(b.sum()) < 1e-12
     np.testing.assert_allclose(b[:4], h, atol=1e-6)
+
+
+def test_zero_dc_fit_pins_curve_at_zero():
+    from lab.fit.wh import WHConfig, fit_wh
+    from lab.models import dsp
+    rng = np.random.default_rng(3)
+    fs = 48000
+    x = 0.5 * rng.standard_normal(3 * fs)
+    v = np.tanh(3 * (x + 0.2)) - np.tanh(0.6)
+    y = v - np.convolve(v, np.ones(64) / 64)[:len(v)]          # crude DC blocker
+    cfg = WHConfig(coefs=16, a_taps=8, b_taps=256, fit_seconds=1.0, iterations=0, oversampling=2,
+                   zero_dc=True, adapt_knots=False, init="hammerstein")
+    m = fit_wh([(x, y, 0)], fs, cfg)
+    br = m.branches[0]
+    assert abs(br["b"].sum()) < 1e-9
+    assert abs(dsp.CubicCurve(br["coef"], br["r"], br["knots"])(np.zeros(1))[0]) < 1e-12
+    assert np.max(np.abs(m.process(np.zeros(4096)))) < 1e-9

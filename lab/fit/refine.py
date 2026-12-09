@@ -80,8 +80,13 @@ def schedule(profile: dict, fs: int, quick: bool = False, zero_dc: bool = False,
         return [("fir", {"taps": t}) for t in (base, min(base * 2, 1 << 15), min(base * 4, 1 << 15))]
     if profile["memory"] == "long":
         secs = 6.0 if quick else 16.0
+        # The second round keeps the first round's detector and tries a gain
+        # that depends on level only (a compressor): fewer unknowns, no
+        # ripple along the input.
         rounds = [("dynamic_curve", DynConfig(input_coefs=24, level_coefs=16, fit_seconds=secs, symmetric=symmetric)),
-                  ("dynamic_curve", DynConfig(input_coefs=32, level_coefs=24, fit_seconds=secs, seed=1,
+                  ("dynamic_curve", DynConfig(input_coefs=8, level_coefs=24, fit_seconds=secs, seed=1,
+                                              gain_only=True)),
+                  ("dynamic_curve", DynConfig(input_coefs=32, level_coefs=24, fit_seconds=secs, seed=2,
                                               symmetric=symmetric))]
         if rec.available():
             # The general recurrent model is the fallback when the level-

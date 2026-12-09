@@ -48,6 +48,12 @@ class DynConfig:
     balance: bool = True
     #: the target makes no even harmonics: hold the gain even in the input
     symmetric: bool = False
+    #: the shape does not depend on the input: F = u * g(L), as a compressor's
+    gain_only: bool = False
+
+
+def _shape(cfg: "DynConfig") -> str:
+    return "gain" if cfg.gain_only else "even" if cfg.symmetric else "free"
 
 
 def _penalty(kx: int, ke: int, support: np.ndarray, scale: float) -> np.ndarray:
@@ -90,6 +96,20 @@ def _penalty(kx: int, ke: int, support: np.ndarray, scale: float) -> np.ndarray:
     return P
 
 
+def _level_penalty(support: np.ndarray, scale: float) -> np.ndarray:
+    """Second-difference smoothing of a level-only gain, by local support."""
+    ke = len(support)
+    P = np.zeros((ke, ke))
+    untouched = support < 1e-14 * support.max()
+    d = np.array([1.0, -2.0, 1.0])
+    for j in range(ke - 2):
+        cols = np.arange(j, j + 3)
+        w = 1e-2 * scale if untouched[cols].any() else L_SMOOTH * float(np.mean(support[cols]))
+        P[np.ix_(cols, cols)] += w * np.outer(d, d)
+    P[np.diag_indices_from(P)] += 1e-9 * support + 1e-16 * scale
+    return P
+
+
 def _symmetry_map(kx: int, ke: int) -> np.ndarray:
     """Coefficient map for a gain that is even in the input (S(-u) = S(u),
     knots are symmetric) and no level-only term: full = M @ reduced."""
@@ -101,8 +121,19 @@ def _symmetry_map(kx: int, ke: int) -> np.ndarray:
     return M
 
 
-def _solve(rows, kx, ke, symmetric=False):
-    """rows: list of (F, y, mask) with F (n, (kx + 1) * ke). Returns (coef, ESR)."""
+def _gain_map(kx: int, ke: int) -> np.ndarray:
+    """Coefficient map for a gain that depends on level only (B-splines sum
+    to one, so equal coefficients along the input give a flat gain) and no
+    level-only term: full = M @ reduced."""
+    M = np.zeros(((kx + 1) * ke, ke))
+    for i in range(kx):
+        M[i * ke:(i + 1) * ke] = np.eye(ke)
+    return M
+
+
+def _solve(rows, kx, ke, shape="free"):
+    """rows: list of (F, y, mask) with F (n, (kx + 1) * ke); shape is "free",
+    "even" or "gain". Returns (coef, ESR)."""
     k = (kx + 1) * ke
     G = np.zeros((k, k))
     g = np.zeros(k)
@@ -116,9 +147,16 @@ def _solve(rows, kx, ke, symmetric=False):
     scale = np.trace(G) / k or 1.0
     # Columns span many orders of magnitude (gain columns scale with the
     # input), so solve the Jacobi-scaled system for accuracy.
-    A = G + _penalty(kx, ke, support, scale)
-    M = _symmetry_map(kx, ke) if symmetric else np.eye(k)
-    A, gr = M.T @ A @ M, M.T @ g
+    if shape == "gain":
+        # Penalise the level-only gain directly: the input-axis penalties
+        # (and the strong pull on coefficients no data reaches) do not apply.
+        M = _gain_map(kx, ke)
+        A, gr = M.T @ G @ M, M.T @ g
+        A += _level_penalty(np.diag(A).copy(), scale)
+    else:
+        A = G + _penalty(kx, ke, support, scale)
+        M = _symmetry_map(kx, ke) if shape == "even" else np.eye(k)
+        A, gr = M.T @ A @ M, M.T @ g
     sc = 1.0 / np.sqrt(np.maximum(np.diag(A), 1e-300))
     c = M @ (sc * linalg.solve(A * sc[:, None] * sc[None, :], gr * sc, assume_a="pos"))
     err = sum(float(np.sum(((F @ c) - y) ** 2 * m ** 2)) for F, y, m in rows)
@@ -157,11 +195,11 @@ def _adapt_level_unit(coef, r, lo, hi, unit, share=0.5, grid=2001):
 def _solve_adapted(build, cfg, r, lo, hi, say=None, passes=2):
     """Solve, then move the level knots and solve again; keep the best."""
     unit = None
-    coef, esr = _solve(build(unit), cfg.input_coefs, cfg.level_coefs, cfg.symmetric)
+    coef, esr = _solve(build(unit), cfg.input_coefs, cfg.level_coefs, _shape(cfg))
     best = (esr, coef, unit)
     for _ in range(passes):
         unit = _adapt_level_unit(coef, r, lo, hi, unit)
-        coef, esr = _solve(build(unit), cfg.input_coefs, cfg.level_coefs, cfg.symmetric)
+        coef, esr = _solve(build(unit), cfg.input_coefs, cfg.level_coefs, _shape(cfg))
         if say:
             say(f"dynamic level knots: train ESR {esr:.3e}")
         if esr < best[0]:
@@ -185,7 +223,7 @@ def _range(data, power, ta, tr, fs):
 
 def _base_rate_score(data, power, ta, tr, cfg, fs, r):
     lo, hi = _range(data, power, ta, tr, fs)
-    return _solve(_base_rows(data, power, ta, tr, cfg, fs, r, lo, hi), cfg.input_coefs, cfg.level_coefs, cfg.symmetric)[1]
+    return _solve(_base_rows(data, power, ta, tr, cfg, fs, r, lo, hi), cfg.input_coefs, cfg.level_coefs, _shape(cfg))[1]
 
 
 def _os_rows(data, power, ta, tr, delay, cfg, fs, r, lo, hi, spec, unit=None):
@@ -284,7 +322,7 @@ def fit_dynamic(train_pairs, sample_rate: int, cfg: DynConfig, progress=None,
     def score(d):
         if d not in tried:
             tried[d] = _solve(_os_rows(short, power, ta, tr, d, cfg, fs, r, lo, hi, spec),
-                              cfg.input_coefs, cfg.level_coefs, cfg.symmetric)[1]
+                              cfg.input_coefs, cfg.level_coefs, _shape(cfg))[1]
         return tried[d]
 
     coarse = sorted({int(round(v)) for v in np.linspace(0, spec.latency, 5)}, key=score)[0]
@@ -297,7 +335,7 @@ def fit_dynamic(train_pairs, sample_rate: int, cfg: DynConfig, progress=None,
     # oversampled target exactly; keep the grid point if it is better here.
     grid_rows = _os_rows(short, power, best[2], best[3], coarse, cfg, fs, r, *_range(short, power, best[2], best[3], fs),
                          spec)
-    grid_esr = _solve(grid_rows, cfg.input_coefs, cfg.level_coefs, cfg.symmetric)[1]
+    grid_esr = _solve(grid_rows, cfg.input_coefs, cfg.level_coefs, _shape(cfg))[1]
     if grid_esr < score(coarse):
         ta, tr = best[2], best[3]
         lo, hi = _range(data, power, ta, tr, fs)
@@ -315,7 +353,7 @@ def fit_dynamic(train_pairs, sample_rate: int, cfg: DynConfig, progress=None,
     base_best = None
     for bta, btr in {(ta, tr), (polish_ta, polish_tr), (best[2], best[3])}:
         blo, bhi = _range(shifted, power, bta, btr, fs)
-        esr1 = _solve(_base_rows(shifted, power, bta, btr, cfg, fs, r, blo, bhi), cfg.input_coefs, cfg.level_coefs, cfg.symmetric)[1]
+        esr1 = _solve(_base_rows(shifted, power, bta, btr, cfg, fs, r, blo, bhi), cfg.input_coefs, cfg.level_coefs, _shape(cfg))[1]
         if base_best is None or esr1 < base_best[0]:
             base_best = (esr1, bta, btr, blo, bhi)
     _, bta, btr, blo, bhi = base_best

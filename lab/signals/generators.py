@@ -140,6 +140,27 @@ def level_walk_noise(seconds: float, low_dbfs: float, high_dbfs: float, seed: in
     return np.clip(x, -1.0, 1.0)
 
 
+def tone_walk(seconds: float, low_dbfs: float, high_dbfs: float, seed: int, segment_s: float = 0.4,
+              fs: int = FS) -> np.ndarray:
+    """One to three steady tones at random frequencies whose peak level jumps
+    every segment: low crest factor, so the RMS level reaches the peak level,
+    as the measurement's steady tones do."""
+    rng = np.random.default_rng(seed)
+    n = int(round(seconds * fs))
+    seg = int(segment_s * fs)
+    out = np.zeros(n)
+    t = np.arange(seg) / fs
+    for a in range(0, n, seg):
+        k = int(rng.integers(1, 4))
+        freqs = np.exp(rng.uniform(np.log(30.0), np.log(8000.0), k))
+        x = sum(np.sin(2 * np.pi * f * t + rng.uniform(0, 2 * np.pi)) for f in freqs)
+        x *= 10 ** (rng.uniform(low_dbfs, high_dbfs) / 20) / np.max(np.abs(x))
+        out[a:a + seg] = x[: n - a]
+    ramp = int(0.002 * fs)
+    env = np.convolve(np.abs(out) > 0, np.ones(ramp) / ramp, mode="same")
+    return out * np.minimum(env, 1.0)
+
+
 def transients(seconds: float, peak_dbfs: float, seed: int, rate_hz: float = 4.0, fs: int = FS) -> np.ndarray:
     """Decaying noise and tone bursts at random times and levels."""
     rng = np.random.default_rng(seed)
@@ -200,10 +221,10 @@ def synth_music(seconds: float, peak_dbfs: float, seed: int, voice: str = "a", f
 GENERATORS = {
     "silence": silence, "sine": sine, "exp_sweep": exp_sweep, "two_tone": two_tone,
     "level_steps": level_steps, "pink_noise": pink_noise, "noise": noise,
-    "level_walk_noise": level_walk_noise, "transients": transients, "synth_music": synth_music,
+    "level_walk_noise": level_walk_noise, "tone_walk": tone_walk, "transients": transients, "synth_music": synth_music,
 }
 
-SEEDED = {"pink_noise", "noise", "level_walk_noise", "transients", "synth_music"}
+SEEDED = {"pink_noise", "noise", "level_walk_noise", "tone_walk", "transients", "synth_music"}
 
 
 @dataclass

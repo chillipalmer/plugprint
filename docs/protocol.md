@@ -44,6 +44,8 @@ different experiment, recorded as such.
     stage cannot open it. When the target passes the headroom check, every
     other segment of each split is raised to a +6 dBFS peak, so sustained
     loud levels (which the steady tones reach) are in the material too.
+    Training material includes stepped steady tones, whose RMS level is
+    close to their peak level, as the measurement's tones are.
 
 ## Behaviour taxonomy
 

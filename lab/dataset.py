@@ -16,7 +16,7 @@ from .signals.generators import Signal
 
 SPLIT_SEED_BASE = {"train": 1_000, "dev": 11_000, "test": 21_000}
 
-TRAIN_FAMILIES = ["noise_gauss", "level_walk", "music_a", "noise_uniform", "transients", "sweep", "noise_laplace"]
+TRAIN_FAMILIES = ["noise_gauss", "level_walk", "music_a", "noise_uniform", "transients", "sweep", "noise_laplace", "tone_walk"]
 TEST_FAMILIES = ["music_b", "noise_band", "transients_fast", "level_walk_fine"]
 
 
@@ -71,6 +71,9 @@ def _segment_base(family, seconds, seed, split, idx, rng) -> Signal:
     if family == "level_walk_fine":
         return generate(sid, "level_walk_noise", {"seconds": seconds, "low_dbfs": -45.0, "high_dbfs": -3.0,
                                                   "segment_s": 0.1}, seed, split)
+    if family == "tone_walk":
+        return generate(sid, "tone_walk", {"seconds": seconds, "low_dbfs": -40.0, "high_dbfs": 0.0},
+                        seed, split)
     if family == "music_a":
         return generate(sid, "synth_music", {"seconds": seconds, "peak_dbfs": float(rng.uniform(-18, 0)),
                                              "voice": "a"}, seed, split)

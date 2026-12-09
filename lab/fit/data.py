@@ -30,27 +30,49 @@ def chunks(pairs, seconds: float, chunk_s: float, context: int, fs: int, seed: i
     """Chunks of training pairs, each with `context` leading samples that are
     rendered but not scored. Returns (x, y, mask) triples.
 
-    Half the chunks are the loudest of a random candidate pool, so the fit sees
-    the full level range; the rest are random. `rank` is "peak" or "rms": a
+    Half the chunks are the loudest windows of all the material (scanned on a
+    half-chunk grid), so the fit sees the full level range; the rest are random. `rank` is "peak" or "rms": a
     stateful target's level detector responds to sustained level, which
     the peak alone does not find.
     """
     rng = np.random.default_rng(seed)
     n = int(chunk_s * fs)
     count = max(1, int(round(seconds / chunk_s)))
-    candidates = []
-    for _ in range(max(8 * count, 32)):
+
+    def measures(seg):
+        return float(np.max(np.abs(seg))), float(np.sqrt(np.mean(seg ** 2)))
+
+    # Loud half: scan every pair on a half-chunk grid, so short loud segments
+    # are never missed by random sampling; take the loudest without overlap.
+    # "rms" alternates between the highest-RMS and highest-peak windows: a
+    # level detector needs sustained level, and the curve needs the peaks.
+    grid = []
+    for k, (x, _, first) in enumerate(pairs):
+        hi = max(first, len(x) - n)
+        for start in range(first, hi + 1, max(1, n // 2)):
+            pk, rms = measures(x[start:start + n])
+            grid.append((pk, rms, k, start))
+    by_peak = sorted(grid, key=lambda c: -c[0])
+    orders = [by_peak] if rank == "peak" else [sorted(grid, key=lambda c: -c[1]), by_peak]
+    loud, pos = [], [0] * len(orders)
+    while len(loud) < count // 2 and any(p < len(grid) for p in pos):
+        for i, order in enumerate(orders):
+            while pos[i] < len(order) and len(loud) < count // 2:
+                c = order[pos[i]]
+                pos[i] += 1
+                if all(c[2] != k or abs(c[3] - s0) >= n for *_, k, s0 in loud):
+                    loud.append(c)
+                    break
+    # Random half: anywhere in the material.
+    rest = []
+    for _ in range(count - len(loud)):
         k = int(rng.integers(len(pairs)))
         x, _, first = pairs[k]
         hi = len(x) - n
         start = int(rng.integers(first, hi)) if hi > first else first
-        seg = x[start:start + n]
-        loudness = float(np.max(np.abs(seg))) if rank == "peak" else float(np.sqrt(np.mean(seg ** 2)))
-        candidates.append((loudness, k, start))
-    loud = sorted(candidates, reverse=True)[: count // 2]
-    rest = [c for c in candidates if c not in loud][: count - len(loud)]
+        rest.append((0.0, 0.0, k, start))
     out = []
-    for _, k, start in loud + rest:
+    for *_, k, start in loud + rest:
         x, y, first = pairs[k]
         a = max(0, start - context)
         xs, ys = x[a:start + n], y[a:start + n]

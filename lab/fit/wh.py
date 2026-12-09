@@ -277,6 +277,22 @@ def split_candidates(bla: np.ndarray, fs: float, taps: int, order: int = 4, limi
     return out
 
 
+REMAINDER_PASS_HZ = (19_000.0, 23_000.0)
+
+
+def _remainder(h: np.ndarray, c: float, fs: int, taps: int, n: int = 4096) -> np.ndarray:
+    """The quiet response minus a broadband gain c, faded out above the audio
+    band. The target's own band limiting near fs / 2 is in the measured
+    response but not in a flat gain, so subtracting c there would leave a
+    large spurious high band in the second path."""
+    H = np.fft.rfft(h[:n], n) - c
+    f = np.fft.rfftfreq(n, 1.0 / fs)
+    lo, hi = REMAINDER_PASS_HZ
+    fade = np.clip((hi - f) / (hi - lo), 0.0, 1.0)
+    H *= 0.5 - 0.5 * np.cos(np.pi * fade)
+    return np.fft.irfft(H, n)[:taps]
+
+
 def fit_wh(train_pairs, sample_rate: int, cfg: WHConfig, progress=None, linear_ir=None) -> WHModel:
     """linear_ir: optional (impulse response, delay) of the target measured at
     a quiet level. Its poles and zeros seed the pre/post split far better than
@@ -356,8 +372,7 @@ def fit_wh(train_pairs, sample_rate: int, cfg: WHConfig, progress=None, linear_i
             h, d = np.asarray(linear_ir[0], float), int(linear_ir[1])
             hd = h[d:d + cfg.a_taps].copy()
             for c in (float(np.sum(h)), float(np.sum(h * (-1.0) ** np.arange(len(h))) * (-1.0) ** d)):
-                rest = hd.copy()
-                rest[0] -= c
+                rest = _remainder(h[d:], c, sample_rate, cfg.a_taps)
                 if np.max(np.abs(rest)) > 1e-3 * np.max(np.abs(hd)):
                     starts.append([identity, rest])
     else:

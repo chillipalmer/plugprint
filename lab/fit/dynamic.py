@@ -25,6 +25,13 @@ RELEASE_GRID_S = tuple(float(v) for v in np.geomspace(0.002, 1.0, 35))
 POLISH_STARTS = 3
 RANGE_HEADROOM = 1.25
 LEVEL_SPAN_DB = 60.0
+# Levels below this percentile of the training levels share the lowest knot:
+# they are too rare to pin a gain of their own.
+LEVEL_LOW_PERCENTILE = 5.0
+X_SMOOTH = 1e-4
+L_SMOOTH = 1e-6
+D_RIDGE = 1.0
+X_SLOPE = 1e-4
 
 
 @dataclass
@@ -37,27 +44,66 @@ class DynConfig:
     context_s: float = 1.0
     oversampling: int = dsp.OVERSAMPLE
     seed: int = 0
+    #: weight by 1 / local level so quiet passages are fitted as well as loud
+    balance: bool = True
+    #: the target makes no even harmonics: hold the gain even in the input
+    symmetric: bool = False
 
 
 def _penalty(kx: int, ke: int, support: np.ndarray, scale: float) -> np.ndarray:
-    """Second-difference smoothing along both axes, much stronger where the
-    data barely touches a coefficient."""
-    P = np.zeros((kx * ke, kx * ke))
-    weak = support < 1e-6 * support.max()
+    """Second-difference smoothing along both axes. Weights follow the local
+    support, because gain coefficients for quiet levels carry tiny but valid
+    support (their columns scale with the input); only coefficients the data
+    never touches get a strong pull."""
+    k = (kx + 1) * ke
+    P = np.zeros((k, k))
+    untouched = support < 1e-14 * support.max()
     idx = np.arange(kx * ke).reshape(kx, ke)
-    for line in itertools.chain(idx, idx.T):
+    extra = np.arange(kx * ke, k)[None, :]          # level-only row: smooth along level only
+    d = np.array([1.0, -2.0, 1.0])
+    # Along the input axis the gain should only bend where the data insists
+    # (a curve's shape), so it is smoothed harder than along the level axis.
+    lines = [(line, X_SMOOTH) for line in idx.T] + [(line, L_SMOOTH) for line in itertools.chain(idx, extra)]
+    for line, weight in lines:
+        # Gain columns near zero input carry almost no support (they scale
+        # with the input), so scale the input-axis penalty by its whole line.
+        line_scale = float(np.mean(support[line]))
         for j in range(len(line) - 2):
             cols = line[j:j + 3]
-            w = 1e-2 if weak[cols].any() else 1e-9
-            d = np.array([1.0, -2.0, 1.0])
-            P[np.ix_(cols, cols)] += w * scale * np.outer(d, d)
-    P[np.diag_indices_from(P)] += 1e-10 * scale
+            local = line_scale if weight == X_SMOOTH else float(np.mean(support[cols]))
+            w = 1e-2 * scale if untouched[cols].any() else weight * local
+            P[np.ix_(cols, cols)] += w * np.outer(d, d)
+    # A light pull towards a gain that does not depend on the input's sign or
+    # size: the odd part of such a dependence makes even harmonics.
+    d1 = np.array([1.0, -1.0])
+    for line in idx.T:
+        line_scale = float(np.mean(support[line]))
+        for j in range(len(line) - 1):
+            cols = line[j:j + 2]
+            if not untouched[cols].any():
+                P[np.ix_(cols, cols)] += X_SLOPE * line_scale * np.outer(d1, d1)
+    P[np.diag_indices_from(P)] += 1e-9 * support + 1e-16 * scale
+    # The level-only term is for targets that add level-dependent offsets;
+    # held near zero otherwise, since level ripple through it makes even
+    # harmonics a gain-only target does not have.
+    P[extra[0], extra[0]] += D_RIDGE * support[extra[0]]
     return P
 
 
-def _solve(rows, kx, ke):
-    """rows: list of (F, y, mask) with F (n, kx*ke). Returns (coef, ESR)."""
-    k = kx * ke
+def _symmetry_map(kx: int, ke: int) -> np.ndarray:
+    """Coefficient map for a gain that is even in the input (S(-u) = S(u),
+    knots are symmetric) and no level-only term: full = M @ reduced."""
+    half = (kx + 1) // 2
+    M = np.zeros(((kx + 1) * ke, half * ke))
+    for i in range(kx):
+        for j in range(ke):
+            M[i * ke + j, min(i, kx - 1 - i) * ke + j] = 1.0
+    return M
+
+
+def _solve(rows, kx, ke, symmetric=False):
+    """rows: list of (F, y, mask) with F (n, (kx + 1) * ke). Returns (coef, ESR)."""
+    k = (kx + 1) * ke
     G = np.zeros((k, k))
     g = np.zeros(k)
     den = 0.0
@@ -68,9 +114,59 @@ def _solve(rows, kx, ke):
         den += float(np.sum((y * m) ** 2))
     support = np.diag(G).copy()
     scale = np.trace(G) / k or 1.0
-    c = linalg.solve(G + _penalty(kx, ke, support, scale), g, assume_a="pos")
+    # Columns span many orders of magnitude (gain columns scale with the
+    # input), so solve the Jacobi-scaled system for accuracy.
+    A = G + _penalty(kx, ke, support, scale)
+    M = _symmetry_map(kx, ke) if symmetric else np.eye(k)
+    A, gr = M.T @ A @ M, M.T @ g
+    sc = 1.0 / np.sqrt(np.maximum(np.diag(A), 1e-300))
+    c = M @ (sc * linalg.solve(A * sc[:, None] * sc[None, :], gr * sc, assume_a="pos"))
     err = sum(float(np.sum(((F @ c) - y) ** 2 * m ** 2)) for F, y, m in rows)
-    return c.reshape(kx, ke), err / (den or 1.0)
+    return c.reshape(kx + 1, ke), err / (den or 1.0)
+
+
+def _base_rows(data, power, ta, tr, cfg, fs, r, lo, hi, unit=None):
+    return [(tensor_columns(*design(x, _levels(x, power, ta, tr, fs), cfg.input_coefs, cfg.level_coefs,
+                                    r, lo, hi, unit), x), y, m) for x, y, m in data]
+
+
+def _adapt_level_unit(coef, r, lo, hi, unit, share=0.5, grid=2001):
+    """Move level knots towards where the gain or shape bends along the level
+    axis (a compressor's knee), as for the static curve's knots."""
+    from ..models.dynamic import surface
+    ke = coef.shape[1]
+    w = np.linspace(0.0, 1.0, grid)
+    L = lo + (hi - lo) * w
+    dens = np.zeros(grid)
+    for xv in r * np.array([-0.6, -0.3, -0.1, -0.03, 0.03, 0.1, 0.3, 0.6]):
+        f = surface(np.full(grid, xv), L, coef, r, lo, hi, unit) / abs(xv)
+        dens += np.abs(np.gradient(np.gradient(f, L), L))
+    dens = np.sqrt(dens)
+    cdf_curv = np.concatenate([[0.0], np.cumsum(0.5 * (dens[1:] + dens[:-1]) * np.diff(w))])
+    if not np.isfinite(cdf_curv[-1]) or cdf_curv[-1] <= 0:
+        return unit
+    cdf = (1 - share) * w + share * cdf_curv / cdf_curv[-1]
+    new = np.interp(np.linspace(0.0, 1.0, ke - 2), cdf, w)
+    for i in range(1, ke - 2):
+        new[i] = max(new[i], new[i - 1] + 1e-4)
+    new = np.minimum(new, 1.0 - 1e-4 * np.arange(ke - 3, -1, -1))
+    new[0], new[-1] = 0.0, 1.0
+    return new
+
+
+def _solve_adapted(build, cfg, r, lo, hi, say=None, passes=2):
+    """Solve, then move the level knots and solve again; keep the best."""
+    unit = None
+    coef, esr = _solve(build(unit), cfg.input_coefs, cfg.level_coefs, cfg.symmetric)
+    best = (esr, coef, unit)
+    for _ in range(passes):
+        unit = _adapt_level_unit(coef, r, lo, hi, unit)
+        coef, esr = _solve(build(unit), cfg.input_coefs, cfg.level_coefs, cfg.symmetric)
+        if say:
+            say(f"dynamic level knots: train ESR {esr:.3e}")
+        if esr < best[0]:
+            best = (esr, coef, unit)
+    return best
 
 
 def _levels(x, power, ta, tr, fs):
@@ -83,20 +179,16 @@ def _range(data, power, ta, tr, fs):
     hi = float(lv.max()) + 1.0
     # Spend level resolution on the top LEVEL_SPAN_DB, where level-dependent
     # behaviour lives; quieter levels share the lowest knot.
-    lo = max(float(np.percentile(lv, 0.5)), hi - LEVEL_SPAN_DB)
+    lo = max(float(np.percentile(lv, LEVEL_LOW_PERCENTILE)), hi - LEVEL_SPAN_DB)
     return lo, max(hi, lo + 6.0)
 
 
 def _base_rate_score(data, power, ta, tr, cfg, fs, r):
     lo, hi = _range(data, power, ta, tr, fs)
-    rows = []
-    for x, y, m in data:
-        bx, be = design(x, _levels(x, power, ta, tr, fs), cfg.input_coefs, cfg.level_coefs, r, lo, hi)
-        rows.append((tensor_columns(bx, be), y, m))
-    return _solve(rows, cfg.input_coefs, cfg.level_coefs)[1]
+    return _solve(_base_rows(data, power, ta, tr, cfg, fs, r, lo, hi), cfg.input_coefs, cfg.level_coefs, cfg.symmetric)[1]
 
 
-def _os_rows(data, power, ta, tr, delay, cfg, fs, r, lo, hi, spec):
+def _os_rows(data, power, ta, tr, delay, cfg, fs, r, lo, hi, spec, unit=None):
     rows = []
     kx, ke = cfg.input_coefs, cfg.level_coefs
     for x, y, m in data:
@@ -104,10 +196,10 @@ def _os_rows(data, power, ta, tr, delay, cfg, fs, r, lo, hi, spec):
         if delay:
             lvl = np.concatenate([np.full(delay, LEVEL_FLOOR_DB), lvl[:-delay]])
         U = dsp.up(x, spec)
-        bx, be = design(U, np.repeat(lvl, spec.factor), kx, ke, r, lo, hi)
-        T = tensor_columns(bx, be).tocsc()
-        F = np.empty((len(x), kx * ke))
-        for j in range(kx * ke):
+        bx, be = design(U, np.repeat(lvl, spec.factor), kx, ke, r, lo, hi, unit)
+        T = tensor_columns(bx, be, U).tocsc()
+        F = np.empty((len(x), T.shape[1]))
+        for j in range(T.shape[1]):
             col = T[:, j].toarray().ravel()
             F[:, j] = dsp.down(col, spec) if col.any() else 0.0
         rows.append((F, y, m))
@@ -123,7 +215,7 @@ def fit_dynamic(train_pairs, sample_rate: int, cfg: DynConfig, progress=None,
     spec = dsp.OversamplerSpec(fs, cfg.oversampling) if cfg.oversampling > 1 else None
     context = int(cfg.context_s * fs) + (4 * spec.latency if spec else 0)
     search = chunks(train_pairs, cfg.search_seconds, cfg.chunk_s, context, fs, cfg.seed)
-    data = chunks(train_pairs, cfg.fit_seconds, cfg.chunk_s, context, fs, cfg.seed)
+    data = chunks(train_pairs, cfg.fit_seconds, cfg.chunk_s, context, fs, cfg.seed, cfg.balance)
     r = RANGE_HEADROOM * max(float(np.max(np.abs(x))) for x, _, _ in search + data)
     if start is not None:
         power, ta, tr, d = start.power, start.attack_s, start.release_s, start.delay
@@ -133,13 +225,12 @@ def fit_dynamic(train_pairs, sample_rate: int, cfg: DynConfig, progress=None,
             data = [(x[:len(x) - pl], y[pl:], m[pl:]) for x, y, m in data]
             spec = None
         lo, hi = _range(data, power, ta, tr, fs)
-        rows = (_os_rows(data, power, ta, tr, d, cfg, fs, r, lo, hi, spec) if spec else
-                [(tensor_columns(*design(x, _levels(x, power, ta, tr, fs), cfg.input_coefs, cfg.level_coefs,
-                                         r, lo, hi)), y, m) for x, y, m in data])
-        coef, esr = _solve(rows, cfg.input_coefs, cfg.level_coefs)
+        build = ((lambda u: _os_rows(data, power, ta, tr, d, cfg, fs, r, lo, hi, spec, u)) if spec else
+                 (lambda u: _base_rows(data, power, ta, tr, cfg, fs, r, lo, hi, u)))
+        esr, coef, unit = _solve_adapted(build, cfg, r, lo, hi, say)
         say(f"dynamic surface (detector kept): train ESR {esr:.3e}")
         return DynamicCurveModel(fs, power=power, attack_s=ta, release_s=tr, delay=d, r=r, level_lo=lo,
-                                 level_hi=hi, coef=coef, oversampling=start.oversampling)
+                                 level_hi=hi, coef=coef, oversampling=start.oversampling, level_unit=unit)
 
     # 1. Grid over detector settings at the base rate. The base-rate surface
     # cannot match an oversampled target's latency, so search on data shifted
@@ -173,20 +264,18 @@ def fit_dynamic(train_pairs, sample_rate: int, cfg: DynConfig, progress=None,
     for p_ in polished:
         say(f"dynamic polish candidate: power {p_[1]}, attack {p_[2] * 1e3:.2f} ms, release {p_[3] * 1e3:.2f} ms, ESR {p_[0]:.3e}")
     _, power, ta, tr = polished[0]
+    polish_ta, polish_tr = ta, tr
     best = next(sc for sc in scores if sc[1] == power)
     say(f"dynamic polish: power {power}, attack {ta * 1e3:.2f} ms, release {tr * 1e3:.2f} ms, "
         f"ESR {polished[0][0]:.3e}")
 
     lo, hi = _range(data, power, ta, tr, fs)
     if not spec:
-        rows = []
-        for x, y, m in data:
-            bx, be = design(x, _levels(x, power, ta, tr, fs), cfg.input_coefs, cfg.level_coefs, r, lo, hi)
-            rows.append((tensor_columns(bx, be), y, m))
-        coef, esr = _solve(rows, cfg.input_coefs, cfg.level_coefs)
+        esr, coef, unit = _solve_adapted(lambda u: _base_rows(data, power, ta, tr, cfg, fs, r, lo, hi, u),
+                                         cfg, r, lo, hi, say)
         say(f"dynamic surface: train ESR {esr:.3e}")
         return DynamicCurveModel(fs, power=power, attack_s=ta, release_s=tr, delay=0, r=r, level_lo=lo,
-                                 level_hi=hi, coef=coef, oversampling=1)
+                                 level_hi=hi, coef=coef, oversampling=1, level_unit=unit)
 
     # 3. Level delay through the oversampler: coarse then fine, on a short set.
     short = search[: max(1, len(search) // 2)]
@@ -195,7 +284,7 @@ def fit_dynamic(train_pairs, sample_rate: int, cfg: DynConfig, progress=None,
     def score(d):
         if d not in tried:
             tried[d] = _solve(_os_rows(short, power, ta, tr, d, cfg, fs, r, lo, hi, spec),
-                              cfg.input_coefs, cfg.level_coefs)[1]
+                              cfg.input_coefs, cfg.level_coefs, cfg.symmetric)[1]
         return tried[d]
 
     coarse = sorted({int(round(v)) for v in np.linspace(0, spec.latency, 5)}, key=score)[0]
@@ -208,25 +297,32 @@ def fit_dynamic(train_pairs, sample_rate: int, cfg: DynConfig, progress=None,
     # oversampled target exactly; keep the grid point if it is better here.
     grid_rows = _os_rows(short, power, best[2], best[3], coarse, cfg, fs, r, *_range(short, power, best[2], best[3], fs),
                          spec)
-    grid_esr = _solve(grid_rows, cfg.input_coefs, cfg.level_coefs)[1]
+    grid_esr = _solve(grid_rows, cfg.input_coefs, cfg.level_coefs, cfg.symmetric)[1]
     if grid_esr < score(coarse):
         ta, tr = best[2], best[3]
         lo, hi = _range(data, power, ta, tr, fs)
         say(f"dynamic keeps the grid detector: ESR {grid_esr:.3e}")
-    coef, esr = _solve(_os_rows(data, power, ta, tr, coarse, cfg, fs, r, lo, hi, spec),
-                       cfg.input_coefs, cfg.level_coefs)
+    esr, coef, unit = _solve_adapted(lambda u: _os_rows(data, power, ta, tr, coarse, cfg, fs, r, lo, hi, spec, u),
+                                     cfg, r, lo, hi, say, passes=1)
     say(f"dynamic surface: train ESR {esr:.3e}")
     os_model = DynamicCurveModel(fs, power=power, attack_s=ta, release_s=tr, delay=coarse, r=r, level_lo=lo,
-                                 level_hi=hi, coef=coef, oversampling=cfg.oversampling)
+                                 level_hi=hi, coef=coef, oversampling=cfg.oversampling, level_unit=unit)
     # A target that does not band-limit its output (no oversampling inside)
     # keeps content between the passband edge and fs / 2 that the
-    # oversampled model removes; the base-rate model keeps it. Score both.
+    # oversampled model removes; the base-rate model keeps it. Score both,
+    # and at the base rate try the grid detector as well as the polished one.
     shifted = [(x[:len(x) - lat], y[lat:], m[lat:]) for x, y, m in data]
-    rows = [(tensor_columns(*design(x, _levels(x, power, ta, tr, fs), cfg.input_coefs, cfg.level_coefs,
-                                    r, lo, hi)), y, m) for x, y, m in shifted]
-    coef1, esr1 = _solve(rows, cfg.input_coefs, cfg.level_coefs)
-    say(f"dynamic surface at the base rate: train ESR {esr1:.3e}")
+    base_best = None
+    for bta, btr in {(ta, tr), (polish_ta, polish_tr), (best[2], best[3])}:
+        blo, bhi = _range(shifted, power, bta, btr, fs)
+        esr1 = _solve(_base_rows(shifted, power, bta, btr, cfg, fs, r, blo, bhi), cfg.input_coefs, cfg.level_coefs, cfg.symmetric)[1]
+        if base_best is None or esr1 < base_best[0]:
+            base_best = (esr1, bta, btr, blo, bhi)
+    _, bta, btr, blo, bhi = base_best
+    esr1, coef1, unit1 = _solve_adapted(lambda u: _base_rows(shifted, power, bta, btr, cfg, fs, r, blo, bhi, u),
+                                        cfg, r, blo, bhi, say)
+    say(f"dynamic surface at the base rate: train ESR {esr1:.3e} (release {btr * 1e3:.2f} ms)")
     if esr1 < esr:
-        return DynamicCurveModel(fs, power=power, attack_s=ta, release_s=tr, delay=0, r=r, level_lo=lo,
-                                 level_hi=hi, coef=coef1, oversampling=1)
+        return DynamicCurveModel(fs, power=power, attack_s=bta, release_s=btr, delay=0, r=r, level_lo=blo,
+                                 level_hi=bhi, coef=coef1, oversampling=1, level_unit=unit1)
     return os_model

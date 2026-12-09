@@ -2,11 +2,13 @@
 saturators whose bias or gain follows the signal level.
 
 A peak or RMS detector with separate attack and release smoothing measures
-the input level in dB. A two-dimensional cubic spline maps (input, level) to
-the output, evaluated inside the oversampler:
+the input level in dB. A gain surface, a two-dimensional cubic spline of
+(input, level), multiplies the input, and a level-only spline adds to it;
+both are evaluated inside the oversampler:
 
     e[n] = c * e[n-1] + (1 - c) * |x[n]|^p,  c = attack if |x|^p > e else release
     L[n] = (10 / p) * 10 * log10(e[n])  (dB, clipped to the fitted range)
+    F(u, L) = u * S(u, L) + D(L)
     y    = down( F(up(x), hold(L delayed by d)) )
 
 Everything is plain arrays, played back in float64.
@@ -43,44 +45,59 @@ def level_db(env: np.ndarray, power: int) -> np.ndarray:
     return (20.0 / power) * np.log10(np.maximum(env, 10 ** (LEVEL_FLOOR_DB * power / 20.0)))
 
 
-def level_knots(n_coef: int, lo: float, hi: float) -> np.ndarray:
-    inner = np.linspace(lo, hi, n_coef - 2)
+def level_knots(n_coef: int, lo: float, hi: float, unit: np.ndarray | None = None) -> np.ndarray:
+    """Clamped cubic knots on [lo, hi] dB; `unit` gives inner knots on [0, 1]
+    (uniform when absent)."""
+    u = np.linspace(0.0, 1.0, n_coef - 2) if unit is None else np.asarray(unit, np.float64)
+    inner = lo + (hi - lo) * u
+    inner[0], inner[-1] = lo, hi
     return np.concatenate([[lo] * 3, inner, [hi] * 3])
 
 
-def design(u: np.ndarray, lvl: np.ndarray, kx: int, ke: int, r: float, lo: float, hi: float):
+def check_level_unit(unit: np.ndarray, n_coef: int) -> None:
+    if unit.shape != (n_coef - 2,) or unit[0] != 0.0 or unit[-1] != 1.0 or np.any(np.diff(unit) <= 0):
+        raise ValueError("level knots must rise strictly from 0 to 1, one fewer than coefs - 1")
+
+
+def design(u: np.ndarray, lvl: np.ndarray, kx: int, ke: int, r: float, lo: float, hi: float,
+           level_unit: np.ndarray | None = None):
     """Sparse design matrices of the input and level bases (clipped)."""
     from scipy.interpolate import BSpline
     bx = BSpline.design_matrix(np.clip(u, -r, r), dsp.knots(kx, r), 3)
-    be = BSpline.design_matrix(np.clip(lvl, lo, hi), level_knots(ke, lo, hi), 3)
+    be = BSpline.design_matrix(np.clip(lvl, lo, hi), level_knots(ke, lo, hi, level_unit), 3)
     return bx, be
 
 
-def tensor_columns(bx, be):
-    """Row-wise Kronecker product as a sparse (n, kx * ke) matrix. Each cubic
-    design-matrix row holds exactly four entries."""
+def tensor_columns(bx, be, u):
+    """Design matrix of the surface F(u, L) = u * S(u, L) + D(L): the gain
+    part is the row-wise Kronecker product of the bases scaled by u, then the
+    level-only part. Shape (n, (kx + 1) * ke); the last ke columns are D.
+    Writing F as u times a gain keeps quiet signals as accurate, relative to
+    their size, as loud ones."""
     from scipy import sparse
     bx, be = bx.tocsr(), be.tocsr()
-    n, ke = bx.shape[0], be.shape[1]
+    n, kx, ke = bx.shape[0], bx.shape[1], be.shape[1]
     ix, vx = bx.indices.reshape(n, 4), bx.data.reshape(n, 4)
     ie, ve = be.indices.reshape(n, 4), be.data.reshape(n, 4)
-    cols = (ix[:, :, None] * ke + ie[:, None, :]).reshape(-1)
-    vals = (vx[:, :, None] * ve[:, None, :]).reshape(-1)
-    indptr = np.arange(0, 16 * n + 1, 16)
-    return sparse.csr_matrix((vals, cols, indptr), shape=(n, bx.shape[1] * ke))
+    cols = np.concatenate([(ix[:, :, None] * ke + ie[:, None, :]).reshape(n, 16), kx * ke + ie], axis=1)
+    vals = np.concatenate([(vx[:, :, None] * ve[:, None, :]).reshape(n, 16) * np.asarray(u)[:, None], ve], axis=1)
+    indptr = np.arange(0, 20 * n + 1, 20)
+    return sparse.csr_matrix((vals.ravel(), cols.ravel(), indptr), shape=(n, (kx + 1) * ke))
 
 
-def surface(u, lvl, coef, r, lo, hi):
-    kx, ke = coef.shape
-    bx, be = design(u, lvl, kx, ke, r, lo, hi)
-    return np.asarray((bx @ coef) * be.toarray()).sum(axis=1)
+def surface(u, lvl, coef, r, lo, hi, level_unit=None):
+    """coef has shape (kx + 1, ke): gain coefficients, then the level-only row."""
+    kx, ke = coef.shape[0] - 1, coef.shape[1]
+    bx, be = design(u, lvl, kx, ke, r, lo, hi, level_unit)
+    return u * np.asarray((bx @ coef[:kx]) * be.toarray()).sum(axis=1) + be @ coef[kx]
 
 
 class DynamicCurveModel(Model):
     family = "dynamic_curve"
 
     def __init__(self, sample_rate: int, *, power: int, attack_s: float, release_s: float, delay: int,
-                 r: float, level_lo: float, level_hi: float, coef: np.ndarray, oversampling: int):
+                 r: float, level_lo: float, level_hi: float, coef: np.ndarray, oversampling: int,
+                 level_unit: np.ndarray | None = None):
         super().__init__(sample_rate)
         self.power = int(power)
         self.attack_s, self.release_s = float(attack_s), float(release_s)
@@ -89,6 +106,9 @@ class DynamicCurveModel(Model):
         self.delay = int(delay)
         self.r, self.level_lo, self.level_hi = float(r), float(level_lo), float(level_hi)
         self.coef = np.asarray(coef, np.float64)
+        self.level_unit = None if level_unit is None else np.asarray(level_unit, np.float64)
+        if self.level_unit is not None:
+            check_level_unit(self.level_unit, self.coef.shape[1])
         self.oversampling = int(oversampling)
         self.spec = dsp.OversamplerSpec(sample_rate, self.oversampling) if self.oversampling > 1 else None
         self.latency = self.spec.latency if self.spec else 0
@@ -102,7 +122,7 @@ class DynamicCurveModel(Model):
             self._os = dsp.StreamOversampler(self.spec, self._fn)
 
     def _fn(self, U):
-        return surface(U, self._held, self.coef, self.r, self.level_lo, self.level_hi)
+        return surface(U, self._held, self.coef, self.r, self.level_lo, self.level_hi, self.level_unit)
 
     def levels(self, x):
         env, self._env = detector(x, self.power, self.att, self.rel, self._env)
@@ -118,27 +138,32 @@ class DynamicCurveModel(Model):
             return x
         lvl = self.levels(x)
         if not self.spec:
-            return surface(x, lvl, self.coef, self.r, self.level_lo, self.level_hi)
+            return surface(x, lvl, self.coef, self.r, self.level_lo, self.level_hi, self.level_unit)
         self._held = np.repeat(lvl, self.oversampling)
         return self._os(x)
 
     def config(self):
-        kx, ke = self.coef.shape
+        kx, ke = self.coef.shape[0] - 1, self.coef.shape[1]
         return {"power": self.power, "attack_s": self.attack_s, "release_s": self.release_s,
                 "delay": self.delay, "r": self.r, "level_lo": self.level_lo, "level_hi": self.level_hi,
-                "input_coefs": kx, "level_coefs": ke, "oversampling": self.oversampling}
+                "input_coefs": kx, "level_coefs": ke, "oversampling": self.oversampling,
+                "adapted_level_knots": self.level_unit is not None}
 
     def tensors(self):
-        return {"coef": self.coef}
+        out = {"coef": self.coef}
+        if self.level_unit is not None:
+            out["level_knots"] = self.level_unit
+        return out
 
     @classmethod
     def from_parts(cls, sample_rate, config, tensors):
         coef = tensors["coef"]
-        if coef.shape != (config["input_coefs"], config["level_coefs"]):
+        if coef.shape != (config["input_coefs"] + 1, config["level_coefs"]):
             raise ValueError("dynamic curve coefficient shape does not match the manifest")
         if config["power"] not in (1, 2) or not 0 <= config["delay"] <= 4096:
             raise ValueError("dynamic curve detector settings are out of range")
         return cls(sample_rate, power=config["power"], attack_s=config["attack_s"],
                    release_s=config["release_s"], delay=config["delay"], r=config["r"],
                    level_lo=config["level_lo"], level_hi=config["level_hi"], coef=coef,
-                   oversampling=config["oversampling"])
+                   oversampling=config["oversampling"],
+                   level_unit=tensors["level_knots"] if config.get("adapted_level_knots") else None)

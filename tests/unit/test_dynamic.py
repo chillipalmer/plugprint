@@ -7,7 +7,7 @@ from lab.models.dynamic import DynamicCurveModel, detector
 def model(os_=4, delay=7):
     rng = np.random.default_rng(0)
     return DynamicCurveModel(48000, power=2, attack_s=0.005, release_s=0.12, delay=delay, r=1.5,
-                             level_lo=-60.0, level_hi=0.0, coef=rng.standard_normal((10, 6)) * 0.1,
+                             level_lo=-60.0, level_hi=0.0, coef=rng.standard_normal((11, 6)) * 0.1,
                              oversampling=os_)
 
 

@@ -52,6 +52,19 @@ def blocks_dc(measurement, even_floor: float = 1e-3, ratio: float = 0.01) -> boo
     return bool(evidence) and max(evidence) < ratio
 
 
+def makes_no_even_harmonics(measurement, floor: float = 1e-4) -> bool:
+    """True when no tone shows a second or fourth harmonic above -80 dBc."""
+    worst = 0.0
+    for a in measurement.tones.values():
+        h = np.asarray(a["harmonics"])
+        if len(h) < 4 or abs(h[0]) == 0:
+            continue
+        even = [abs(v) for v in (h[1], h[3]) if np.isfinite(v)]
+        if even:
+            worst = max(worst, max(even) / abs(h[0]))
+    return bool(measurement.tones) and worst < floor
+
+
 def quiet_ir(measurement):
     """Impulse response from the quietest sweep, with the target's latency."""
     if not measurement.sweeps:
@@ -59,7 +72,7 @@ def quiet_ir(measurement):
     return measurement.sweeps[min(measurement.sweeps)], measurement.latency
 
 
-def schedule(profile: dict, fs: int, quick: bool = False, zero_dc: bool = False):
+def schedule(profile: dict, fs: int, quick: bool = False, zero_dc: bool = False, symmetric: bool = False):
     """Rounds of increasing capacity, as (family, config) pairs, for what the
     profile calls for."""
     if profile["linear"]:
@@ -67,8 +80,9 @@ def schedule(profile: dict, fs: int, quick: bool = False, zero_dc: bool = False)
         return [("fir", {"taps": t}) for t in (base, min(base * 2, 1 << 15), min(base * 4, 1 << 15))]
     if profile["memory"] == "long":
         secs = 6.0 if quick else 16.0
-        rounds = [("dynamic_curve", DynConfig(input_coefs=24, level_coefs=16, fit_seconds=secs)),
-                  ("dynamic_curve", DynConfig(input_coefs=32, level_coefs=24, fit_seconds=secs, seed=1))]
+        rounds = [("dynamic_curve", DynConfig(input_coefs=24, level_coefs=16, fit_seconds=secs, symmetric=symmetric)),
+                  ("dynamic_curve", DynConfig(input_coefs=32, level_coefs=24, fit_seconds=secs, seed=1,
+                                              symmetric=symmetric))]
         if rec.available():
             # The general recurrent model is the fallback when the level-
             # dependent curve does not describe the target.
@@ -101,7 +115,8 @@ def refine(capture: Capture, budget_s: float = 7200.0, quick: bool = False, prog
     fs = capture.record["render"]["sample_rate_hz"]
     view = DatasetView(capture.record["splits"], "fit")
     target = CLONE["esr"]["linear" if prof["linear"] else "nonlinear"]
-    rounds = schedule(prof, fs, quick, zero_dc=blocks_dc(capture.measurement))
+    rounds = schedule(prof, fs, quick, zero_dc=blocks_dc(capture.measurement),
+                      symmetric=makes_no_even_harmonics(capture.measurement))
     pairs = {}
 
     def split_pairs(latency):

@@ -38,6 +38,7 @@
       "enum": [
         "fir",
         "wiener_hammerstein",
+        "dynamic_curve",
         "recurrent"
       ]
     },

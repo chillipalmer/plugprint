@@ -15,6 +15,7 @@ from ..validate.thresholds import CLONE, VERDICT
 from . import recurrent as rec
 from .data import aligned_pairs, dev_esr
 from .linear import fit_fir, taps_for
+from .dynamic import DynConfig, fit_dynamic
 from .wh import WHConfig, fit_wh
 
 
@@ -59,16 +60,22 @@ def quiet_ir(measurement):
 
 
 def schedule(profile: dict, fs: int, quick: bool = False, zero_dc: bool = False):
-    """Rounds of increasing capacity for the family the profile calls for."""
+    """Rounds of increasing capacity, as (family, config) pairs, for what the
+    profile calls for."""
     if profile["linear"]:
         base = taps_for(profile["memory_seconds"], fs)
-        return "fir", [{"taps": base}, {"taps": min(base * 2, 1 << 15)}, {"taps": min(base * 4, 1 << 15)}]
-    if profile["memory"] == "long" and rec.available():
-        steps = 300 if quick else 2000
-        return "recurrent", [rec.RNNConfig(hidden=16, steps=steps, lr=2e-3),
-                             rec.RNNConfig(hidden=24, steps=steps, lr=2e-3, seed=1),
-                             rec.RNNConfig(hidden=24, steps=2 * steps, lr=1e-3, seed=1),
-                             rec.RNNConfig(hidden=32, steps=2 * steps, lr=1e-3, seed=2)]
+        return [("fir", {"taps": t}) for t in (base, min(base * 2, 1 << 15), min(base * 4, 1 << 15))]
+    if profile["memory"] == "long":
+        secs = 6.0 if quick else 16.0
+        rounds = [("dynamic_curve", DynConfig(input_coefs=24, level_coefs=8, fit_seconds=secs)),
+                  ("dynamic_curve", DynConfig(input_coefs=32, level_coefs=12, fit_seconds=secs, seed=1))]
+        if rec.available():
+            # The general recurrent model is the fallback when the level-
+            # dependent curve does not describe the target.
+            steps = 300 if quick else 2000
+            rounds += [("recurrent", rec.RNNConfig(hidden=24, steps=steps, lr=2e-3, seed=1)),
+                       ("recurrent", rec.RNNConfig(hidden=32, steps=2 * steps, lr=1e-3, seed=2))]
+        return rounds
     b = min(taps_for(profile["memory_seconds"], fs, minimum=1024), 4096)
     secs, iters = (8.0, 10) if quick else (16.0, 30)
     rounds = [
@@ -79,7 +86,13 @@ def schedule(profile: dict, fs: int, quick: bool = False, zero_dc: bool = False)
         WHConfig(branches=2, coefs=64, a_taps=128, b_taps=min(b, 2048), fit_seconds=2 * secs,
                  iterations=2 * iters, seed=3, init="wiener"),
     ]
-    return "wiener_hammerstein", [replace(r, zero_dc=zero_dc) for r in rounds]
+    return [("wiener_hammerstein", replace(r, zero_dc=zero_dc)) for r in rounds]
+
+
+def _latency(family: str, cfg, fs: int) -> int:
+    if family in ("wiener_hammerstein", "dynamic_curve") and cfg.oversampling > 1:
+        return OversamplerSpec(fs, cfg.oversampling).latency
+    return 0
 
 
 def refine(capture: Capture, budget_s: float = 7200.0, quick: bool = False, progress=None) -> FitResult:
@@ -88,24 +101,30 @@ def refine(capture: Capture, budget_s: float = 7200.0, quick: bool = False, prog
     fs = capture.record["render"]["sample_rate_hz"]
     view = DatasetView(capture.record["splits"], "fit")
     target = CLONE["esr"]["linear" if prof["linear"] else "nonlinear"]
-    family, rounds = schedule(prof, fs, quick, zero_dc=blocks_dc(capture.measurement))
-    latency = OversamplerSpec(fs, rounds[0].oversampling).latency if family == "wiener_hammerstein" else 0
-    train = aligned_pairs(view, "train", latency)
-    dev = aligned_pairs(view, "dev", latency)
+    rounds = schedule(prof, fs, quick, zero_dc=blocks_dc(capture.measurement))
+    pairs = {}
+
+    def split_pairs(latency):
+        if latency not in pairs:
+            pairs[latency] = (aligned_pairs(view, "train", latency), aligned_pairs(view, "dev", latency))
+        return pairs[latency]
 
     t0 = time.monotonic()
     best = None
     history: list[float] = []
-    result = FitResult(None, family)
-    for i, cfg in enumerate(rounds, 1):
+    result = FitResult(None, rounds[0][0])
+    for i, (family, cfg) in enumerate(rounds, 1):
         say(f"round {i}: {family} {cfg}")
+        train, dev = split_pairs(_latency(family, cfg, fs))
         if family == "fir":
             model = fit_fir(train, cfg["taps"], fs)
         elif family == "recurrent":
             left = budget_s - (time.monotonic() - t0)
+            prev = best[1] if best and best[1].family == "recurrent" and best[1].hidden == cfg.hidden else None
             model = rec.fit_recurrent(train, fs, replace(cfg, time_limit_s=max(60.0, left * 0.8)),
-                                      init=best[1] if best and best[1].hidden == cfg.hidden else None,
-                                      progress=say)
+                                      init=prev, progress=say)
+        elif family == "dynamic_curve":
+            model = fit_dynamic(train, fs, cfg, progress=say)
         else:
             model = fit_wh(train, fs, cfg, progress=say, linear_ir=quiet_ir(capture.measurement))
         score = dev_esr(model, dev)
@@ -113,7 +132,8 @@ def refine(capture: Capture, budget_s: float = 7200.0, quick: bool = False, prog
         if best is None or score < best[0]:
             best = (score, model)
         history.append(best[0])
-        goal = min(MARGIN * target, STRUCTURE_ESR) if family == "wiener_hammerstein" else MARGIN * target
+        goal = (min(MARGIN * target, STRUCTURE_ESR) if family in ("wiener_hammerstein", "dynamic_curve")
+                else MARGIN * target)
         if best[0] <= goal:
             result.stop_reason = "dev ESR meets the threshold with margin"
             break
@@ -131,6 +151,7 @@ def refine(capture: Capture, budget_s: float = 7200.0, quick: bool = False, prog
         result.stop_reason = result.stop_reason or "all refinement rounds used"
         result.budget_exhausted = best[0] > target
     result.model = best[1]
+    result.family = best[1].family
     result.history = history
     result.seconds = time.monotonic() - t0
     return result

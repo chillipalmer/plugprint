@@ -68,11 +68,12 @@ def test_static_benchmarks_match_analytic_harmonics(ref, amp):
     xin = x[len(x) - n - lat:len(x) - lat].astype(float)
     ref_phase = np.fft.rfft(xin)[k] / abs(np.fft.rfft(xin)[k])
     spec = np.fft.rfft(y) / (n / 2)
-    measured = np.array([spec[k * m] / ref_phase ** m for m in range(1, 10)]) * 1j
+    measured = np.array([spec[k * m] / ref_phase ** m for m in range(1, 10)])
     expected = truth.harmonics(ref, float(np.float32(amp)), f0)
     big = np.abs(expected) > abs(expected[0]) * 1e-5   # above -100 dBc
     err_db = 20 * np.log10(np.abs(measured[big]) / np.abs(expected[big]))
     assert np.max(np.abs(err_db)) < 0.01
+    assert np.max(np.abs(np.degrees(np.angle(measured[big] / expected[big])))) < 0.01
 
 
 def test_reported_latency_is_exposed_but_may_be_wrong():

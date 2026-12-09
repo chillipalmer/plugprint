@@ -38,7 +38,9 @@ STATIC_CURVES = {"B06": core.soft_clip, "B08": core.hard_clip, "B07": core.asym_
 
 def harmonics(ref: str, amplitude: float, f0: float, fs: float = 48000.0, n: int = 9) -> np.ndarray:
     """Complex harmonic amplitudes H1..Hn of a static benchmark driven by
-    amplitude * sin(2 pi f0 t), as peak amplitudes with sine phase reference.
+    amplitude * sin(2 pi f0 t), as peak amplitudes. Phases are referenced to
+    the input fundamental: harmonic m is divided by the input phase to the
+    power m, the convention the lab's tone analysis uses.
 
     B07's DC blocker is applied analytically at each harmonic frequency.
     """
@@ -46,7 +48,7 @@ def harmonics(ref: str, amplitude: float, f0: float, fs: float = 48000.0, n: int
     m = 1 << 16
     theta = 2 * np.pi * np.arange(m) / m
     spec = np.fft.rfft(curve(amplitude * np.sin(theta))) / (m / 2)
-    out = np.array([spec[k] for k in range(1, n + 1)]) * 1j  # sine reference: multiply by j
+    out = np.array([spec[k] / (-1j) ** k for k in range(1, n + 1)])
     if ref == "B07":
         b, a = dsp.one_pole_highpass(10.0, fs)
         out *= signal.freqz(b, a, worN=f0 * np.arange(1, n + 1), fs=fs)[1]

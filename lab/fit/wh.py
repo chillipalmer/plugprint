@@ -310,12 +310,12 @@ def fit_wh(train_pairs, sample_rate: int, cfg: WHConfig, progress=None, linear_i
             for br in branches:
                 br.coef = br.coef - float(dsp.CubicCurve(br.coef, br.r, br.unit)(np.zeros(1))[0])
 
-    def fresh(first_a):
+    def fresh(pres):
         brs = []
         for i in range(cfg.branches):
             a = np.zeros(cfg.a_taps)
-            if i == 0:
-                a[:min(len(first_a), cfg.a_taps)] = first_a[:cfg.a_taps]
+            if i < len(pres):
+                a[:min(len(pres[i]), cfg.a_taps)] = pres[i][:cfg.a_taps]
             else:
                 a[0] = 1.0
                 a[1:] = 0.3 * rng.standard_normal(cfg.a_taps - 1) / np.sqrt(cfg.a_taps)
@@ -343,13 +343,20 @@ def fit_wh(train_pairs, sample_rate: int, cfg: WHConfig, progress=None, linear_i
             candidates = [h[d:d + cfg.a_taps]]
         else:
             candidates = [bla[:cfg.a_taps]]
-    candidates = candidates or [np.r_[1.0, np.zeros(cfg.a_taps - 1)]]
+    identity = np.r_[1.0, np.zeros(cfg.a_taps - 1)]
+    candidates = candidates or [identity]
+    if cfg.branches >= 2 and cfg.init == "split":
+        # Parallel paths: one branch straight through, the other taking each
+        # allocation of the quiet response's poles and zeros in turn.
+        starts = [[identity, c] for c in candidates[1:]] or [[identity]]
+    else:
+        starts = [[c] for c in candidates]
     best_start = None
-    for i, a0 in enumerate(candidates):
-        brs = fresh(a0)
+    for i, pres in enumerate(starts):
+        brs = fresh(pres)
         solve_linear_parts(brs)
         loss = _loss_and_grad_a(brs, data, spec)[0]
-        say(f"wh start {i + 1}/{len(candidates)}: train ESR {loss:.3e}")
+        say(f"wh start {i + 1}/{len(starts)}: train ESR {loss:.3e}")
         if best_start is None or loss < best_start[0]:
             best_start = (loss, brs)
     branches = best_start[1]

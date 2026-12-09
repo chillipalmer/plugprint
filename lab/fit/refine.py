@@ -67,8 +67,8 @@ def schedule(profile: dict, fs: int, quick: bool = False, zero_dc: bool = False)
         return [("fir", {"taps": t}) for t in (base, min(base * 2, 1 << 15), min(base * 4, 1 << 15))]
     if profile["memory"] == "long":
         secs = 6.0 if quick else 16.0
-        rounds = [("dynamic_curve", DynConfig(input_coefs=24, level_coefs=8, fit_seconds=secs)),
-                  ("dynamic_curve", DynConfig(input_coefs=32, level_coefs=12, fit_seconds=secs, seed=1))]
+        rounds = [("dynamic_curve", DynConfig(input_coefs=24, level_coefs=16, fit_seconds=secs)),
+                  ("dynamic_curve", DynConfig(input_coefs=32, level_coefs=24, fit_seconds=secs, seed=1))]
         if rec.available():
             # The general recurrent model is the fallback when the level-
             # dependent curve does not describe the target.
@@ -124,7 +124,8 @@ def refine(capture: Capture, budget_s: float = 7200.0, quick: bool = False, prog
             model = rec.fit_recurrent(train, fs, replace(cfg, time_limit_s=max(60.0, left * 0.8)),
                                       init=prev, progress=say)
         elif family == "dynamic_curve":
-            model = fit_dynamic(train, fs, cfg, progress=say)
+            prev = best[1] if best and best[1].family == "dynamic_curve" else None
+            model = fit_dynamic(train, fs, cfg, progress=say, start=prev)
         else:
             model = fit_wh(train, fs, cfg, progress=say, linear_ir=quiet_ir(capture.measurement))
         score = dev_esr(model, dev)

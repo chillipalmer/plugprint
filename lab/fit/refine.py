@@ -1,0 +1,106 @@
+"""Refinement loop: choose a family from the behaviour profile and grow the
+model round by round until the dev split meets the threshold, progress
+stalls, or the compute budget runs out."""
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass, field, replace
+
+from ..capture import Capture
+from ..dataset import DatasetView
+from ..models.dsp import OversamplerSpec
+from ..validate.thresholds import CLONE, VERDICT
+from . import recurrent as rec
+from .data import aligned_pairs, dev_esr
+from .linear import fit_fir, taps_for
+from .wh import WHConfig, fit_wh
+
+
+# Dev ESR must beat the threshold by this factor before refinement stops,
+# because test material comes from other generators.
+MARGIN = 0.25
+
+
+@dataclass
+class FitResult:
+    model: object
+    family: str
+    history: list[float] = field(default_factory=list)
+    budget_exhausted: bool = False
+    stop_reason: str = ""
+    seconds: float = 0.0
+
+
+def schedule(profile: dict, fs: int, quick: bool = False):
+    """Rounds of increasing capacity for the family the profile calls for."""
+    if profile["linear"]:
+        base = taps_for(profile["memory_seconds"], fs)
+        return "fir", [{"taps": base}, {"taps": min(base * 2, 1 << 15)}, {"taps": min(base * 4, 1 << 15)}]
+    if profile["memory"] == "long" and rec.available():
+        steps = 150 if quick else 600
+        return "recurrent", [rec.RNNConfig(hidden=16, steps=steps), rec.RNNConfig(hidden=24, steps=steps),
+                             rec.RNNConfig(hidden=32, steps=2 * steps), rec.RNNConfig(hidden=32, steps=2 * steps,
+                                                                                      lr=1e-3)]
+    b = min(taps_for(profile["memory_seconds"], fs, minimum=1024), 4096)
+    secs, iters = (8.0, 10) if quick else (16.0, 30)
+    return "wiener_hammerstein", [
+        WHConfig(branches=1, coefs=48, a_taps=128, b_taps=b, fit_seconds=secs, iterations=iters),
+        WHConfig(branches=1, coefs=48, a_taps=64, b_taps=b, fit_seconds=secs, iterations=iters, init="wiener"),
+        WHConfig(branches=2, coefs=48, a_taps=64, b_taps=min(b, 2048), fit_seconds=secs, iterations=iters,
+                 seed=2),
+        WHConfig(branches=2, coefs=64, a_taps=128, b_taps=min(b, 2048), fit_seconds=2 * secs,
+                 iterations=2 * iters, seed=3, init="wiener"),
+    ]
+
+
+def refine(capture: Capture, budget_s: float = 7200.0, quick: bool = False, progress=None) -> FitResult:
+    say = progress or (lambda m: None)
+    prof = capture.record["profile"]
+    fs = capture.record["render"]["sample_rate_hz"]
+    view = DatasetView(capture.record["splits"], "fit")
+    target = CLONE["esr"]["linear" if prof["linear"] else "nonlinear"]
+    family, rounds = schedule(prof, fs, quick)
+    latency = OversamplerSpec(fs).latency if family == "wiener_hammerstein" else 0
+    train = aligned_pairs(view, "train", latency)
+    dev = aligned_pairs(view, "dev", latency)
+
+    t0 = time.monotonic()
+    best = None
+    history: list[float] = []
+    result = FitResult(None, family)
+    for i, cfg in enumerate(rounds, 1):
+        say(f"round {i}: {family} {cfg}")
+        if family == "fir":
+            model = fit_fir(train, cfg["taps"], fs)
+        elif family == "recurrent":
+            left = budget_s - (time.monotonic() - t0)
+            model = rec.fit_recurrent(train, fs, replace(cfg, time_limit_s=max(60.0, left * 0.8)),
+                                      init=best[1] if best and best[1].hidden == cfg.hidden else None,
+                                      progress=say)
+        else:
+            model = fit_wh(train, fs, cfg, progress=say)
+        score = dev_esr(model, dev)
+        say(f"round {i}: dev ESR {score:.3e}")
+        if best is None or score < best[0]:
+            best = (score, model)
+        history.append(best[0])
+        if best[0] <= MARGIN * target:
+            result.stop_reason = "dev ESR meets the threshold with margin"
+            break
+        if len(history) > VERDICT["stall_rounds"]:
+            old = history[-1 - VERDICT["stall_rounds"]]
+            if (old - history[-1]) / old < VERDICT["stall_improvement"]:
+                result.stop_reason = "dev ESR stalled"
+                result.budget_exhausted = True
+                break
+        if time.monotonic() - t0 > budget_s:
+            result.stop_reason = "compute budget used"
+            result.budget_exhausted = True
+            break
+    else:
+        result.stop_reason = result.stop_reason or "all refinement rounds used"
+        result.budget_exhausted = best[0] > target
+    result.model = best[1]
+    result.history = history
+    result.seconds = time.monotonic() - t0
+    return result

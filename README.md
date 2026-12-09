@@ -23,6 +23,21 @@ Runtime data (captures, datasets, models, reports) is written under the data
 root, set by `PLUGPRINT_DATA` (default: `.plugprint` in the home directory).
 Nothing is written inside the repository at runtime.
 
+## Usage
+
+```sh
+plugprint run B06 --preset quick     # measure, fit and validate one benchmark
+plugprint measure B04                # capture only; prints the capture id and profile
+plugprint fit <capture-id>           # fit and package a model
+plugprint validate <capture-id> <model-id>
+plugprint report <report-id>
+plugprint export <model-id> <directory>
+```
+
+Each run ends in one of four verdicts: pass, pass with limits, fail
+(modellable, not yet achieved) or unmodellable, with the failing property
+and the evidence.
+
 ## Layout
 
 - `schema/` JSON Schema for every record type

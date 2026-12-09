@@ -1,7 +1,7 @@
 """Run a full capture: measurement, behaviour profile and dataset, saved as records."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from . import records
 from .dataset import DatasetConfig, render_dataset
@@ -20,6 +20,8 @@ def run_capture(backend: RenderBackend, measure_cfg: MeasureConfig, dataset_cfg:
                 progress=None) -> Capture:
     m = measure(backend, measure_cfg, progress=progress)
     profile = behaviour_profile(m)
+    if m.headroom_ok and dataset_cfg.max_peak_dbfs < 6.0:
+        dataset_cfg = replace(dataset_cfg, max_peak_dbfs=6.0)
     data = render_dataset(backend, dataset_cfg, m.latency, progress=progress)
 
     exp_ids = []

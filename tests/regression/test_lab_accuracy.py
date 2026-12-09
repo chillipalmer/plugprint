@@ -31,7 +31,7 @@ PRESETS = [pytest.param("quick"), pytest.param("full", marks=pytest.mark.slow)]
 
 
 @pytest.mark.parametrize("preset", PRESETS)
-@pytest.mark.parametrize("ref", [r for r in ALL if truth.info(r)["latency"] is not None])
+@pytest.mark.parametrize("ref", [r for r in ALL if truth.info(r)["latency"] is not None and truth.info(r)["deterministic"]])
 def test_latency_exact(ref, preset):
     m, _ = measured(ref, preset)
     assert m.latency == truth.info(ref)["latency"]

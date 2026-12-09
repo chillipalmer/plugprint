@@ -1,0 +1,198 @@
+"""Validation run: clone measurement, test-split ESR, stability, reload and
+reproducibility checks, then the verdict and the report record."""
+from __future__ import annotations
+
+import math
+from dataclasses import replace
+
+import numpy as np
+
+from .. import records
+from ..analysis.core import esr
+from ..capture import Capture
+from ..dataset import DatasetView
+from ..measure import measure
+from ..models.base import Model
+from ..package import load_package
+from .backend import ModelBackend
+from .compare import compare
+from .thresholds import CLONE, VERDICT
+
+
+def profile_verdict(profile: dict) -> dict | None:
+    """Unmodellable before any fit, when the profile rules out snapshot mode."""
+    ev = profile.get("evidence", {})
+    if not profile["deterministic"]:
+        return {"outcome": "unmodellable", "failing_property": "stochastic",
+                "reasons": [f"repeat null {profile['repeatability_floor_db']:.1f} dB is shallower than "
+                            f"{VERDICT['stochastic_null_db']:.0f} dB: output differs between identical renders"],
+                "evidence": {"repeat_null_db": profile["repeatability_floor_db"]},
+                "suggested_mode": "deep capture with a noise profile"}
+    if not profile["time_invariant"]:
+        return {"outcome": "unmodellable", "failing_property": "time_varying",
+                "reasons": [f"the same input at a 0.37 s offset gives a different output "
+                            f"(null {ev.get('time_invariance_null_db', 0):.1f} dB)"],
+                "evidence": {"time_invariance_null_db": ev.get("time_invariance_null_db")},
+                "suggested_mode": "modulation capture"}
+    if profile["memory_seconds"] > VERDICT["max_memory_s"]:
+        return {"outcome": "unmodellable", "failing_property": "long_memory",
+                "reasons": [f"memory of {profile['memory_seconds']:.2f} s exceeds {VERDICT['max_memory_s']} s"],
+                "evidence": {"memory_seconds": profile["memory_seconds"]},
+                "suggested_mode": "dynamic capture"}
+    if profile["block_size_dependent"]:
+        return {"outcome": "unmodellable", "failing_property": "block_size_dependent",
+                "reasons": [f"output changes with block size (null {ev.get('block_null_db', 0):.1f} dB)"],
+                "evidence": {"block_null_db": ev.get("block_null_db")},
+                "suggested_mode": "host-level investigation"}
+    return None
+
+
+def stability(model: Model, fs: int, headroom_ok: bool, seconds: float = 60.0) -> dict:
+    rng = np.random.default_rng(1234)
+    n = int(seconds * fs)
+    tests = {"silence": np.zeros(n), "full_scale_noise": rng.uniform(-1, 1, n)}
+    if headroom_ok:
+        burst = np.zeros(n)
+        for start in range(0, n, fs):
+            burst[start:start + fs // 10] = 2.0 * rng.uniform(-1, 1, fs // 10)
+        tests["plus6_bursts"] = burst
+    out = {"non_finite": 0, "dc_drift_fs": 0.0}
+    for x in tests.values():
+        # Each test is followed by 2 s of silence; any offset left in the last
+        # second of that silence is drift the model holds on to.
+        y = model.process(np.concatenate([x, np.zeros(2 * fs)]))
+        out["non_finite"] += int(np.count_nonzero(~np.isfinite(y)))
+        out["dc_drift_fs"] = max(out["dc_drift_fs"], abs(float(np.mean(y[-fs:]))))
+    out["passed"] = out["non_finite"] == 0 and out["dc_drift_fs"] < CLONE["stability_dc_fs"]
+    return out
+
+
+def test_split_esr(model: Model, view: DatasetView, latency_offset: int) -> tuple[float, list]:
+    num = den = 0.0
+    per_segment = []
+    for x, y, warm in view.pairs("test"):
+        p = model.process(x)
+        if latency_offset:
+            p = p[latency_offset:]
+            y = y[:len(p)]
+        a, b = y[warm:], p[warm:len(y)]
+        e = float(np.sum((a - b) ** 2))
+        d = float(np.sum(a ** 2))
+        num, den = num + e, den + d
+        per_segment.append(e / d if d else math.inf)
+    return (num / den if den else math.inf), per_segment
+
+
+def validate(capture: Capture, manifest: dict, model: Model, *, fit_history: list[float],
+             budget_exhausted: bool, progress=None) -> dict:
+    say = progress or (lambda m: None)
+    prof = capture.record["profile"]
+    family = "linear" if prof["linear"] else "nonlinear"
+    target = capture.measurement
+    view = DatasetView(capture.record["splits"], "validate")
+    rows = []
+
+    say("test split")
+    test_esr, per_segment = test_split_esr(model, view, model.latency)
+    limit = CLONE["esr"][family]
+    rows.append({"name": "esr_test", "value": test_esr, "limit": limit, "passed": test_esr <= limit,
+                 "core": True, "applicable": True,
+                 "note": f"{10 * math.log10(max(test_esr, 1e-30)):.1f} dB over {len(per_segment)} test segments"})
+
+    say("clone measurement")
+    pkg_model = lambda: load_package(manifest["id"])[1]
+    backend = ModelBackend(pkg_model, prof["latency_samples"], capture.record["target"]["ref"],
+                           capture.record["target"]["provenance"])
+    ccfg = replace(target.config, repeats=1, rate_and_block_checks=False)
+    clone = measure(backend, ccfg)
+    rows += compare(target, clone, prof, family)
+
+    floor = target.floor_db
+    clone_null = 10 * math.log10(max(test_esr, 1e-30))
+    rows.append({"name": "null_margin_db", "value": round(clone_null, 3),
+                 "limit": None if math.isinf(floor) else round(floor, 3), "passed": True, "core": False,
+                 "applicable": True,
+                 "note": "clone null on test material beside the target's repeatability floor; a clone is never "
+                         "scored better than the floor allows"})
+
+    say("stability")
+    st = stability(model, model.sample_rate, prof.get("headroom_ok", False))
+    rows.append({"name": "stability", "value": st["dc_drift_fs"], "limit": CLONE["stability_dc_fs"],
+                 "passed": st["passed"], "core": True, "applicable": True,
+                 "note": f"{st['non_finite']} non-finite samples over 60 s each of silence, full-scale noise"
+                         + (" and +6 dBFS bursts" if prof.get("headroom_ok") else "")})
+
+    say("export and reload")
+    x = view.pairs("test")[0][0][: model.sample_rate * 5]
+    reloaded = load_package(manifest["id"], sample_rate=model.sample_rate)[1]
+    same = np.array_equal(model.process(x), reloaded.process(x))
+    rows.append({"name": "export_reload_bit_exact", "value": bool(same), "limit": True, "passed": same,
+                 "core": True, "applicable": True})
+
+    say("reproducibility")
+    again, _ = test_split_esr(reloaded, view, model.latency)
+    delta = abs(10 * math.log10(max(again, 1e-30)) - 10 * math.log10(max(test_esr, 1e-30)))
+    rows.append({"name": "reproducibility_db", "value": round(delta, 6), "limit": CLONE["reproducibility_db"],
+                 "passed": delta <= CLONE["reproducibility_db"], "core": True, "applicable": True})
+
+    verdict = decide(rows, fit_history, budget_exhausted)
+    report = {
+        "schema": "plugprint.report/1", "id": records.new_id("rep"), "created_utc": records.utc_now(),
+        "code_version": records.code_version(), "target": capture.record["target"],
+        "capture_id": capture.record["id"], "model_id": manifest["id"],
+        "floor_db": -400.0 if math.isinf(floor) else round(floor, 3),
+        "metrics": {"test_esr": test_esr, "test_esr_per_segment": per_segment, "dev_esr_history": fit_history,
+                    "family": manifest["family"], "profile": {k: v for k, v in prof.items() if k != "evidence"}},
+        "checks": [_clean(r) for r in rows],
+        "verdict": verdict,
+        "failure_cases": [{"check": r["name"], "range": r.get("failing", "")} for r in rows
+                          if r["applicable"] and not r["passed"]],
+    }
+    records.write_record(report)
+    return report
+
+
+def decide(rows: list[dict], history: list[float], budget_exhausted: bool) -> dict:
+    applicable = [r for r in rows if r["applicable"]]
+    core_fail = [r for r in applicable if r["core"] and not r["passed"]]
+    secondary_fail = [r for r in applicable if not r["core"] and not r["passed"]]
+    limitations = [r["note"] for r in applicable if "limitation" in r.get("note", "")]
+    if not core_fail and not secondary_fail:
+        return {"outcome": "pass", "reasons": ["every applicable threshold met"], "limitations": limitations,
+                "failing_property": None, "suggested_mode": None}
+    if not core_fail:
+        reasons = [f"{r['name']} {r['value']} exceeds {r['limit']}"
+                   + (f" ({r['failing']})" if r.get("failing") else "") for r in secondary_fail]
+        return {"outcome": "pass_with_limits", "reasons": reasons, "limitations": limitations + reasons,
+                "failing_property": None, "suggested_mode": None}
+    reasons = [f"{r['name']} {r['value']} misses {r['limit']}" for r in core_fail]
+    improving = _still_improving(history)
+    if improving or not budget_exhausted:
+        return {"outcome": "fail", "reasons": reasons + ["dev ESR is still improving by more than 10% per round"
+                                                         if improving else "compute budget not yet used"],
+                "limitations": limitations, "failing_property": None, "suggested_mode": None}
+    return {"outcome": "unmodellable", "failing_property": "thresholds_missed_after_budget",
+            "reasons": reasons + [f"dev ESR improved by less than {VERDICT['stall_improvement']:.0%} over the last "
+                                  f"{VERDICT['stall_rounds']} refinement rounds within the compute budget"],
+            "evidence": {"dev_esr_history": history}, "limitations": limitations,
+            "suggested_mode": "a richer model family or parametric capture"}
+
+
+def _still_improving(history: list[float]) -> bool:
+    if len(history) < 2:
+        return True
+    last = history[-1]
+    prev = history[-2]
+    return prev > 0 and (prev - last) / prev > VERDICT["stall_improvement"]
+
+
+def _clean(row: dict) -> dict:
+    out = {}
+    for k, v in row.items():
+        if isinstance(v, (np.floating, float)):
+            v = float(v)
+            v = (-400.0 if v < 0 else 400.0) if math.isinf(v) else round(v, 9)
+        elif isinstance(v, np.bool_):
+            v = bool(v)
+        out[k] = v
+    return out

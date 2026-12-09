@@ -45,7 +45,8 @@
         "kind": {
           "enum": [
             "benchmark",
-            "plugin"
+            "plugin",
+            "model"
           ]
         },
         "ref": {

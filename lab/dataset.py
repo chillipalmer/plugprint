@@ -29,6 +29,9 @@ class DatasetConfig:
     warmup_s: float = 1.0
     sample_rate: int = 48000
     block_size: int = 512
+    #: largest peak level in the material; raised to +6 dBFS when the target
+    #: passes the headroom check, so the fit sees the whole tested range
+    max_peak_dbfs: float = 0.0
 
     @classmethod
     def preset(cls, name: str) -> "DatasetConfig":
@@ -39,8 +42,19 @@ class DatasetConfig:
         raise ValueError(f"unknown preset {name!r}")
 
 
-def _segment(family: str, seconds: float, seed: int, split: str, idx: int) -> Signal:
+def _segment(family: str, seconds: float, seed: int, split: str, idx: int, top: float = 0.0) -> Signal:
     rng = np.random.default_rng(seed)
+    if family.startswith("level_walk"):
+        sig = _segment_base(family, seconds, seed, split, idx, rng)
+        if top > 0:
+            gain = 10 ** (top / 20)
+            sig.args["gain"] = gain
+            sig.samples = (sig.samples * gain).astype(np.float32)
+        return sig
+    return _segment_base(family, seconds, seed, split, idx, rng)
+
+
+def _segment_base(family, seconds, seed, split, idx, rng) -> Signal:
     sid = f"{split}_{idx:03d}_{family}"
     if family.startswith("noise_") and family != "noise_band":
         kind = family.split("_")[1]
@@ -81,7 +95,8 @@ def plan(split: str, cfg: DatasetConfig) -> list[Signal]:
     out = []
     for i in range(count):
         fam = families[i % len(families)]
-        out.append(_segment(fam, cfg.segment_s, SPLIT_SEED_BASE[split] + i, split, i))
+        top = cfg.max_peak_dbfs if i % (2 * len(families)) >= len(families) else 0.0
+        out.append(_segment(fam, cfg.segment_s, SPLIT_SEED_BASE[split] + i, split, i, top))
     return out
 
 

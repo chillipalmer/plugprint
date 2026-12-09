@@ -1,0 +1,45 @@
+# Model families and validation
+
+## Families
+
+| Family | Chosen when | Structure |
+| --- | --- | --- |
+| FIR | profile is linear | one least-squares FIR, length from the measured memory |
+| Wiener-Hammerstein | nonlinear, static or short memory | per branch: FIR, cubic spline curve at 4x oversampling, FIR; one or two branches |
+| Recurrent | nonlinear with long memory | GRU cell with a linear readout and a direct gain |
+
+The 4x oversampler is two linear-phase half-band stages with at least 120 dB
+stop-band and an exact integer latency. It is fixed in the package and
+cannot change at playback.
+
+## Fitting
+
+The refinement loop (`lab/fit/refine.py`) grows capacity round by round and
+scores each round on the dev split. It stops when dev ESR beats the threshold
+by a factor of four, when dev ESR improves by less than 10% over three
+rounds, or when the compute budget runs out.
+
+Wiener-Hammerstein fits start from every allocation of the best linear
+approximation's poles and zeros to the pre filter, then alternate exact least
+squares for the curve and post filter with L-BFGS on the pre filter.
+
+## Packages
+
+A package is `model.json` plus `weights.safetensors`. Loading checks the
+manifest schema, the weight file's size and hash, every tensor's name, shape
+and dtype, and the sample rate. Nothing is deserialised as code. Packages of
+third-party captures cannot be exported without a per-file override.
+
+## Validation and verdicts
+
+`lab/validate` renders the clone through the same measurement protocol as the
+target and compares them row by row against `lab/validate/thresholds.py`.
+Core rows are test-split ESR, stability, bit-exact reload and
+reproducibility. All other rows are secondary.
+
+| Verdict | Rule |
+| --- | --- |
+| pass | every applicable row passes |
+| pass with limits | core rows pass; the failing secondary rows are listed with their range |
+| fail | a core row fails and dev ESR is still improving, or budget remains |
+| unmodellable | the profile rules out snapshot mode (stochastic, time-varying, memory over 2 s, block-size dependent), or a core row fails after the budget with dev ESR stalled |

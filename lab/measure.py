@@ -45,6 +45,7 @@ class MeasureConfig:
     alt_sample_rate: int = 96000
     alt_block_size: int = 64
     check_freqs: tuple = (100.0, 1000.0, 5000.0)
+    rate_and_block_checks: bool = True
 
     @classmethod
     def preset(cls, name: str) -> "MeasureConfig":
@@ -290,9 +291,10 @@ def measure(backend: RenderBackend, cfg: MeasureConfig | None = None, *, store_a
     say("repeatability")
     m.floor_db = repeat_floor(runner)
 
-    say("rate and block-size checks")
-    m.checks["rate"] = rate_check(runner, m, cfg)
-    m.checks["block"] = block_check(runner, m, cfg)
+    if cfg.rate_and_block_checks:
+        say("rate and block-size checks")
+        m.checks["rate"] = rate_check(runner, m, cfg)
+        m.checks["block"] = block_check(runner, m, cfg)
 
     m.experiments = runner.experiment_records(m.target, latency)
     for rec in m.experiments:

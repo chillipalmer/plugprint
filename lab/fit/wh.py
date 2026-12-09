@@ -1,0 +1,343 @@
+"""Fit a parallel Wiener-Hammerstein model.
+
+Alternates three steps on random training chunks:
+  * spline coefficients by linear least squares (exact, given the filters);
+  * post filters by least squares (exact, given the curves);
+  * pre filters by Adam on the analytic gradient through the oversampler.
+Scale between the three parts is fixed by normalising each pre filter.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import numpy as np
+from scipy import linalg, signal
+
+from ..models import WHModel
+from ..models import dsp
+from .data import chunks
+
+
+@dataclass
+class WHConfig:
+    branches: int = 1
+    coefs: int = 32
+    a_taps: int = 64
+    b_taps: int = 2048
+    fit_seconds: float = 16.0
+    chunk_s: float = 1.0
+    iterations: int = 30
+    seed: int = 0
+    #: "split" tries every allocation of the best linear approximation's poles
+    #: and zeros to the pre filter; "hammerstein" starts with an identity pre
+    #: filter; "wiener" puts the whole approximation before the curve
+    init: str = "split"
+
+
+# Curve range relative to the largest value seen in training; beyond it the
+# curve continues linearly.
+RANGE_HEADROOM = 1.25
+
+
+class _Branch:
+    def __init__(self, a, coef, r, b):
+        self.a, self.coef, self.r, self.b = a, coef, r, b
+
+
+def _forward_branch(br: _Branch, x, spec):
+    u = dsp.fir(x, br.a)
+    U = dsp.up4(u, spec)
+    curve = dsp.CubicCurve(br.coef, br.r)
+    V = curve(U)
+    v = dsp.down4(V, spec)
+    return u, U, curve, v, dsp.fir(v, br.b)
+
+
+def _features(br: _Branch, U, spec, n):
+    """Columns: post-filtered, downsampled response of each spline basis function."""
+    B = dsp.basis(U, len(br.coef), br.r).tocsc()
+    cols = np.empty((n, len(br.coef)), np.float64)
+    lo, hi = U < -br.r, U > br.r
+    for j in range(len(br.coef)):
+        phi = B[:, j].toarray().ravel()
+        cols[:, j] = dsp.fir(dsp.down4(phi, spec), br.b)
+    # Linear extrapolation beyond the range follows the edge basis functions;
+    # outside data is rare in training, so its slope term is left to the edges.
+    del lo, hi
+    return cols
+
+
+def _second_difference(n: int) -> np.ndarray:
+    d = np.zeros((n - 2, n))
+    for i in range(n - 2):
+        d[i, i:i + 3] = [1.0, -2.0, 1.0]
+    return d.T @ d
+
+
+def _solve_coefs(branches, data, spec, ridge=1e-10, smooth=1e-9, unsupported=1e-2):
+    k = sum(len(b.coef) for b in branches)
+    G = np.zeros((k, k))
+    g = np.zeros(k)
+    for x, y, mask in data:
+        cols = []
+        for br in branches:
+            U = dsp.up4(dsp.fir(x, br.a), spec)
+            cols.append(_features(br, U, spec, len(x)))
+        F = np.concatenate(cols, axis=1) * mask[:, None]
+        G += F.T @ F
+        g += F.T @ (y * mask)
+    # Curvature penalty: strong where the training data gives a coefficient
+    # little support, so the curve continues linearly into ranges the data never
+    # reaches, and negligible where the data pins the curve down.
+    scale = np.trace(G) / k
+    support = np.diag(G).copy()
+    i = 0
+    for br in branches:
+        n = len(br.coef)
+        sup = support[i:i + n]
+        weak = sup < 1e-4 * sup.max()
+        for j in range(n - 2):
+            w = unsupported if weak[j:j + 3].any() else smooth
+            d = np.zeros(n)
+            d[j:j + 3] = [1.0, -2.0, 1.0]
+            G[i:i + n, i:i + n] += w * scale * np.outer(d, d)
+        i += n
+    G[np.diag_indices(k)] += ridge * scale
+    c = linalg.solve(G, g, assume_a="pos")
+    i = 0
+    for br in branches:
+        br.coef = c[i:i + len(br.coef)]
+        i += len(br.coef)
+
+
+def _solve_post(branches, data, spec, taps, iterations=80, tol=1e-12):
+    """Least-squares post filters given the curves, warm started from the
+    current filters."""
+    vs = [[_forward_branch(br, x, spec)[3] for br in branches] for x, _, _ in data]
+    start = [np.pad(br.b[:taps], (0, max(0, taps - len(br.b)))) for br in branches]
+    for br, b in zip(branches, _masked_fir_ls(vs, data, start, iterations, tol)):
+        br.b = b
+
+
+def _masked_fir_ls(vs, data, start, iterations=80, tol=1e-12):
+    """Solve y ~ sum_i fir(v_i, b_i) over the scored samples exactly, by
+    conjugate gradients on the normal equations."""
+    taps = len(start[0])
+    nb = len(start)
+
+    def forward(bs):
+        return [sum(dsp.fir(v, b) for v, b in zip(vchunk, bs)) * mask
+                for vchunk, (_, _, mask) in zip(vs, data)]
+
+    def adjoint(es):
+        out = [np.zeros(taps) for _ in range(nb)]
+        for vchunk, e in zip(vs, es):
+            for i, v in enumerate(vchunk):
+                out[i] += dsp.fir_grad(e, v, taps)
+        return out
+
+    def normal(bs):
+        return adjoint(forward(bs))
+
+    dot = lambda p, q: float(sum(np.dot(a, b) for a, b in zip(p, q)))
+    bs = [b.copy() for b in start]
+    rhs = adjoint([y * mask for _, y, mask in data])
+    r = [g - h for g, h in zip(rhs, normal(bs))]
+    p = [ri.copy() for ri in r]
+    rr = dot(r, r)
+    rr0 = dot(rhs, rhs) or 1.0
+    for _ in range(iterations):
+        if rr / rr0 < tol:
+            break
+        ap = normal(p)
+        alpha = rr / dot(p, ap)
+        bs = [b + alpha * pi for b, pi in zip(bs, p)]
+        r = [ri - alpha * api for ri, api in zip(r, ap)]
+        rr_new = dot(r, r)
+        p = [ri + (rr_new / rr) * pi for ri, pi in zip(r, p)]
+        rr = rr_new
+    return bs
+
+
+def _loss_and_grad_a(branches, data, spec):
+    loss = 0.0
+    den = 0.0
+    grads = [np.zeros_like(br.a) for br in branches]
+    for x, y, mask in data:
+        parts = [_forward_branch(br, x, spec) for br in branches]
+        pred = sum(p[4] for p in parts)
+        e = (pred - y) * mask
+        loss += float(np.sum(e ** 2))
+        den += float(np.sum((y * mask) ** 2))
+        for i, (br, (u, U, curve, v, _)) in enumerate(zip(branches, parts)):
+            gv = dsp.fir_adjoint(e, br.b)
+            gV = dsp.down4_adjoint(gv, spec, len(U))
+            gU = gV * curve.derivative(U)
+            gu = dsp.up4_adjoint(gU, spec)
+            grads[i] += dsp.fir_grad(gu, x, len(br.a))
+    return loss / den, [2.0 * g / den for g in grads]
+
+
+def _normalise(br: _Branch):
+    gain = np.sum(br.a)
+    if abs(gain) < 1e-6:
+        gain = np.sqrt(np.sum(br.a ** 2))
+    br.a = br.a / gain
+    # The spline range follows the pre filter's scale; coefficients are refit next.
+
+
+def _bla(data, taps):
+    """Best linear approximation as an FIR of `taps` taps (exact masked LS)."""
+    return _masked_fir_ls([[x] for x, _, _ in data], data, [np.zeros(taps)])[0]
+
+
+def _iir_fit(h_fir: np.ndarray, fs: float, order: int, iterations: int = 6):
+    """Rational fit of an FIR's response, 20 Hz to 20 kHz (Steiglitz-McBride
+    style reweighting of Levy's linear least squares)."""
+    f = np.geomspace(20.0, 20_000.0, 400)
+    w = np.exp(-2j * np.pi * f / fs)
+    H = signal.freqz(h_fir, 1, worN=f, fs=fs)[1]
+    powers = np.vander(w, order + 1, increasing=True)        # 1, z^-1, ...
+    weight = np.ones(len(f))
+    num = den = None
+    for _ in range(iterations):
+        # B(z) - H A'(z) z^-1... with a0 = 1: B(w) - H * sum_{k>=1} a_k w^k = H
+        cols = np.concatenate([powers, -H[:, None] * powers[:, 1:]], axis=1) * weight[:, None]
+        rhs = H * weight
+        M = np.concatenate([cols.real, cols.imag])
+        v = np.concatenate([rhs.real, rhs.imag])
+        sol = np.linalg.lstsq(M, v, rcond=None)[0]
+        num = sol[: order + 1]
+        den = np.concatenate([[1.0], sol[order + 1:]])
+        weight = 1.0 / np.maximum(np.abs(powers @ den), 1e-6)
+    return num, den
+
+
+def _root_groups(roots: np.ndarray) -> list[np.ndarray]:
+    """Group roots into real roots and conjugate pairs."""
+    groups, used = [], np.zeros(len(roots), bool)
+    for i, r in enumerate(roots):
+        if used[i]:
+            continue
+        used[i] = True
+        if abs(r.imag) > 1e-9:
+            j = int(np.argmin(np.abs(roots - np.conj(r)) + used * 1e9))
+            used[j] = True
+            groups.append(np.array([r, roots[j]]))
+        else:
+            groups.append(np.array([r.real]))
+    return groups
+
+
+def split_candidates(bla: np.ndarray, fs: float, taps: int, order: int = 4, limit: int = 16) -> list[np.ndarray]:
+    """Pre-filter candidates: every allocation of the BLA's pole and zero
+    groups to the filter before the curve. Stable poles only."""
+    num, den = _iir_fit(bla, fs, order)
+    # Coefficients are in powers of z^-1, which is numpy's descending order in z.
+    zeros = list(np.roots(num)) if np.any(num) else []
+    poles = list(np.roots(den))
+    # Drop near pole-zero cancellations: they carry no shape, only gain risk.
+    for p_ in list(poles):
+        if zeros:
+            j = int(np.argmin([abs(p_ - z) for z in zeros]))
+            if abs(p_ - zeros[j]) < 0.01:
+                poles.remove(p_)
+                zeros.pop(j)
+    zeros, poles = np.array(zeros, complex), np.array(poles, complex)
+    pg = [g for g in _root_groups(poles) if np.all(np.abs(g) < 1.0)]
+    zg = _root_groups(zeros)
+    groups = [("p", g) for g in pg] + [("z", g) for g in zg]
+    imp = np.zeros(taps)
+    imp[0] = 1.0
+    out = []
+    for mask in range(1 << len(groups)):
+        p = [g for i, (k, g) in enumerate(groups) if k == "p" and mask >> i & 1]
+        z = [g for i, (k, g) in enumerate(groups) if k == "z" and mask >> i & 1]
+        b = np.real(np.poly(np.concatenate(z))) if z else np.array([1.0])
+        a = np.real(np.poly(np.concatenate(p))) if p else np.array([1.0])
+        h = signal.lfilter(b, a, imp)
+        if np.all(np.isfinite(h)) and np.max(np.abs(h)) > 0:
+            out.append(h)
+        if len(out) >= limit:
+            break
+    return out
+
+
+def fit_wh(train_pairs, sample_rate: int, cfg: WHConfig, progress=None) -> WHModel:
+    from scipy.optimize import minimize
+
+    say = progress or (lambda msg: None)
+    spec = dsp.OversamplerSpec(sample_rate)
+    context = cfg.a_taps + cfg.b_taps + 4 * spec.latency
+    data = chunks(train_pairs, cfg.fit_seconds, cfg.chunk_s, context, sample_rate, cfg.seed)
+    rng = np.random.default_rng(cfg.seed)
+
+    def set_ranges(branches):
+        for br in branches:
+            peak = max(float(np.max(np.abs(dsp.up4(dsp.fir(x, br.a), spec)))) for x, _, _ in data)
+            br.r = RANGE_HEADROOM * peak
+
+    def solve_linear_parts(branches):
+        for br in branches:
+            _normalise(br)
+        set_ranges(branches)
+        _solve_coefs(branches, data, spec)
+        _solve_post(branches, data, spec, cfg.b_taps)
+        _solve_coefs(branches, data, spec)
+
+    def fresh(first_a):
+        brs = []
+        for i in range(cfg.branches):
+            a = np.zeros(cfg.a_taps)
+            if i == 0:
+                a[:min(len(first_a), cfg.a_taps)] = first_a[:cfg.a_taps]
+            else:
+                a[0] = 1.0
+                a[1:] = 0.3 * rng.standard_normal(cfg.a_taps - 1) / np.sqrt(cfg.a_taps)
+            b = np.zeros(cfg.b_taps)
+            b[0] = 1.0
+            brs.append(_Branch(a, np.zeros(cfg.coefs), 1.0, b))
+        return brs
+
+    # Start: try every allocation of the best linear approximation's poles and
+    # zeros to the pre filter, keep the best after one linear solve.
+    # The oversampler's delay sits between the two filters; remove it so the
+    # rational fit sees only the filters.
+    bla = _bla(data, cfg.b_taps)[spec.latency:]
+    candidates = split_candidates(bla, sample_rate, cfg.a_taps) if cfg.init == "split" else []
+    if cfg.init == "wiener":
+        candidates = [bla[:cfg.a_taps]]
+    candidates = candidates or [np.r_[1.0, np.zeros(cfg.a_taps - 1)]]
+    best_start = None
+    for i, a0 in enumerate(candidates):
+        brs = fresh(a0)
+        solve_linear_parts(brs)
+        loss = _loss_and_grad_a(brs, data, spec)[0]
+        say(f"wh start {i + 1}/{len(candidates)}: train ESR {loss:.3e}")
+        if best_start is None or loss < best_start[0]:
+            best_start = (loss, brs)
+    branches = best_start[1]
+    sizes = [len(br.a) for br in branches]
+
+    def objective(theta):
+        i = 0
+        for br, n in zip(branches, sizes):
+            br.a = theta[i:i + n]
+            i += n
+        loss, grads = _loss_and_grad_a(branches, data, spec)
+        return loss, np.concatenate(grads)
+
+    snapshot = lambda: [(br.a.copy(), br.coef.copy(), br.r, br.b.copy()) for br in branches]
+    best = (best_start[0], snapshot())
+    outer = max(1, cfg.iterations // 5)
+    for it in range(1, outer + 1):
+        theta0 = np.concatenate([br.a for br in branches])
+        res = minimize(objective, theta0, jac=True, method="L-BFGS-B", options={"maxiter": 5})
+        objective(res.x)
+        solve_linear_parts(branches)
+        loss = _loss_and_grad_a(branches, data, spec)[0]
+        say(f"wh iteration {it}/{outer}: train ESR {loss:.3e}")
+        if loss < best[0]:
+            best = (loss, snapshot())
+    params = [{"a": a, "coef": c, "r": r, "b": b} for a, c, r, b in best[1]]
+    return WHModel(sample_rate, params)

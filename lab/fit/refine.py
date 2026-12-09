@@ -170,7 +170,9 @@ def refine(capture: Capture, budget_s: float = 7200.0, quick: bool = False, prog
             prev = best[1] if best and best[1].family == "dynamic_curve" else None
             model = fit_dynamic(train, fs, cfg, progress=say, start=prev)
         else:
-            model = fit_wh(train, fs, cfg, progress=say, linear_ir=quiet_ir(capture.measurement))
+            left = budget_s - (time.monotonic() - t0)
+            model = fit_wh(train, fs, replace(cfg, time_limit_s=max(60.0, left * 0.8)), progress=say,
+                           linear_ir=quiet_ir(capture.measurement))
         if model.latency != _latency(family, cfg, fs):
             dev = split_pairs(model.latency)[1]      # the fit chose another rate
         score = dev_esr(model, dev)

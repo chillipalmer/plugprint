@@ -8,6 +8,7 @@ Scale between the three parts is fixed by normalising each pre filter.
 """
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass
 
 import numpy as np
@@ -37,6 +38,8 @@ class WHConfig:
     init: str = "split"
     #: constrain every post filter to zero DC gain (the target blocks DC)
     zero_dc: bool = False
+    #: stop refining (keeping the best so far) after this many seconds
+    time_limit_s: float = float("inf")
     #: move spline knots towards the curve's bends after each linear solve
     adapt_knots: bool = True
 
@@ -299,6 +302,7 @@ def fit_wh(train_pairs, sample_rate: int, cfg: WHConfig, progress=None, linear_i
     a best linear approximation taken from loud, coloured training material."""
     from scipy.optimize import minimize
 
+    t_start = time.monotonic()
     say = progress or (lambda msg: None)
     spec = dsp.OversamplerSpec(sample_rate, cfg.oversampling)
     context = cfg.a_taps + cfg.b_taps + 4 * spec.latency
@@ -413,6 +417,9 @@ def fit_wh(train_pairs, sample_rate: int, cfg: WHConfig, progress=None, linear_i
     best = (best_start[0], snapshot())
     outer = max(1, cfg.iterations // 5)
     for it in range(1, outer + 1):
+        if time.monotonic() - t_start > cfg.time_limit_s:
+            say(f"wh time limit reached after {it - 1}/{outer} iterations")
+            break
         theta0 = np.concatenate([br.a for br in branches])
         res = minimize(objective, theta0, jac=True, method="L-BFGS-B", options={"maxiter": 5})
         objective(res.x)

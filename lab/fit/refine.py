@@ -146,6 +146,10 @@ def refine(capture: Capture, budget_s: float = 7200.0, quick: bool = False, prog
             # misses the threshold.
             result.stop_reason = "dev ESR meets the threshold with margin"
             break
+        if (family == "wiener_hammerstein" and best is not None and best[1].family == family
+                and cfg.branches < len(best[1].branches)):
+            # A parallel structure already fits better; fewer branches cannot.
+            continue
         elapsed = time.monotonic() - t0
         if round_times and elapsed + round_times[-1] > budget_s:
             # The next round would likely overrun the compute budget.

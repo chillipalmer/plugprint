@@ -1,0 +1,100 @@
+# Benchmark registry.
+#
+# `reported_latency` is what the processor tells a host, as a real plugin
+# would; it may be missing or wrong. Everything under `truth` is ground truth
+# for tests and is never shown to the lab.
+#
+# memory classes:
+#   static  output is a fixed curve of the latency-aligned input
+#   short   fading memory that fixed filters explain (filters around a curve)
+#   long    history dependence that outlasts a 100 ms guard interval
+# family selects the clone-fidelity threshold column (linear or nonlinear).
+
+B01:
+  name: Gain and polarity
+  version: "1"
+  reported_latency: 0
+  truth: {latency: 0, linear: true, memory: static, deterministic: true, time_invariant: true,
+          family: linear, verdict: [pass]}
+B02:
+  name: Integer delay
+  version: "1"
+  reported_latency: 0   # a delay effect does not report its delay as latency
+  truth: {latency: 37, linear: true, memory: static, deterministic: true, time_invariant: true,
+          family: linear, verdict: [pass]}
+B03:
+  name: One-pole low-pass
+  version: "1"
+  reported_latency: 0
+  truth: {latency: 0, linear: true, memory: short, deterministic: true, time_invariant: true,
+          family: linear, verdict: [pass]}
+B04:
+  name: Peaking biquad
+  version: "1"
+  reported_latency: 0
+  truth: {latency: 0, linear: true, memory: short, deterministic: true, time_invariant: true,
+          family: linear, verdict: [pass]}
+B05:
+  name: Cascaded EQ
+  version: "1"
+  reported_latency: 0
+  truth: {latency: 0, linear: true, memory: short, deterministic: true, time_invariant: true,
+          family: linear, verdict: [pass]}
+B06:
+  name: Symmetric soft clip
+  version: "1"
+  reported_latency: 56
+  truth: {latency: 56, linear: false, memory: static, deterministic: true, time_invariant: true,
+          family: nonlinear, verdict: [pass]}
+B07:
+  name: Asymmetric soft clip
+  version: "1"
+  reported_latency: 56
+  truth: {latency: 56, linear: false, memory: short, deterministic: true, time_invariant: true,
+          family: nonlinear, verdict: [pass]}
+B08:
+  name: Hard clip
+  version: "1"
+  reported_latency: 56
+  truth: {latency: 56, linear: false, memory: static, deterministic: true, time_invariant: true,
+          family: nonlinear, verdict: [pass]}
+B09:
+  name: Wiener-Hammerstein
+  version: "1"
+  reported_latency: 56
+  truth: {latency: 56, linear: false, memory: short, deterministic: true, time_invariant: true,
+          family: nonlinear, verdict: [pass]}
+B10:
+  name: Parallel nonlinear
+  version: "1"
+  reported_latency: 56
+  truth: {latency: 56, linear: false, memory: short, deterministic: true, time_invariant: true,
+          family: nonlinear, verdict: [pass]}
+B11:
+  name: Stateful saturator
+  version: "1"
+  reported_latency: 56
+  truth: {latency: 56, linear: false, memory: long, deterministic: true, time_invariant: true,
+          family: nonlinear, verdict: [pass, pass_with_limits, unmodellable]}
+B12:
+  name: Feed-forward compressor
+  version: "1"
+  reported_latency: 0
+  truth: {latency: 0, linear: false, memory: long, deterministic: true, time_invariant: true,
+          family: nonlinear, verdict: [pass, pass_with_limits, unmodellable]}
+N01:
+  name: Unseeded noise
+  version: "1"
+  reported_latency: 0
+  truth: {latency: 0, deterministic: false, time_invariant: true,
+          family: nonlinear, verdict: [unmodellable], failing_property: stochastic}
+N02:
+  name: Modulated delay
+  version: "1"
+  reported_latency: 0
+  truth: {latency: null, deterministic: true, time_invariant: false,
+          family: nonlinear, verdict: [unmodellable], failing_property: time_varying}
+
+# Reserved for later milestones, with the same fields when their milestone
+# begins: feedback delay, modulation, seeded noise, short reverb and a
+# parametric drive control.

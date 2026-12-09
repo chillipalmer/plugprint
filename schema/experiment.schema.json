@@ -1,0 +1,271 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "plugprint.experiment/1",
+  "title": "Experiment record: one render job",
+  "type": "object",
+  "required": [
+    "schema",
+    "id",
+    "created_utc",
+    "code_version",
+    "target",
+    "render",
+    "state",
+    "signals",
+    "integrity"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "plugprint.experiment/1"
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^exp_[0-9A-Za-z]+$"
+    },
+    "created_utc": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "code_version": {
+      "type": "string",
+      "pattern": "^git:[0-9a-f]{7,40}(\\+dirty)?$|^unversioned$"
+    },
+    "target": {
+      "type": "object",
+      "required": [
+        "kind",
+        "ref",
+        "provenance"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "enum": [
+            "benchmark",
+            "plugin"
+          ]
+        },
+        "ref": {
+          "type": "string",
+          "minLength": 1
+        },
+        "version": {
+          "type": "string"
+        },
+        "provenance": {
+          "enum": [
+            "benchmark",
+            "third_party"
+          ]
+        }
+      }
+    },
+    "purpose": {
+      "type": "string"
+    },
+    "parameters": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id"
+        ],
+        "properties": {
+          "id": {
+            "type": [
+              "integer",
+              "string"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "normalised": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "display": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "render": {
+      "type": "object",
+      "required": [
+        "sample_rate_hz",
+        "block_size",
+        "mode",
+        "channels_in",
+        "channels_out"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "sample_rate_hz": {
+          "type": "integer",
+          "minimum": 8000
+        },
+        "block_size": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "mode": {
+          "enum": [
+            "offline"
+          ]
+        },
+        "channels_in": {
+          "const": 1
+        },
+        "channels_out": {
+          "const": 1
+        },
+        "reported_latency_samples": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "measured_latency_samples": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        }
+      }
+    },
+    "state": {
+      "type": "object",
+      "required": [
+        "initial",
+        "reset_procedure"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "initial": {
+          "enum": [
+            "fresh",
+            "restored",
+            "warmed",
+            "inherited"
+          ]
+        },
+        "reset_procedure": {
+          "type": "string"
+        },
+        "warmup_seconds": {
+          "type": "number",
+          "minimum": 0
+        },
+        "preconditioning_signal": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "history_sha256": {
+          "oneOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "signals": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "generator",
+          "args",
+          "input_sha256",
+          "output_sha256",
+          "split"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "generator": {
+            "type": "string"
+          },
+          "args": {
+            "type": "object"
+          },
+          "seed": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "input_sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "output_sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "split": {
+            "enum": [
+              "train",
+              "dev",
+              "test",
+              "measure"
+            ]
+          },
+          "peak_dbfs": {
+            "type": "number"
+          },
+          "rms_dbfs": {
+            "type": "number"
+          },
+          "crest_db": {
+            "type": "number"
+          }
+        }
+      }
+    },
+    "integrity": {
+      "type": "object",
+      "required": [
+        "non_finite_samples",
+        "truncated"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "non_finite_samples": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "peak_output_dbfs": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "repeat_null_db": {
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      }
+    }
+  }
+}

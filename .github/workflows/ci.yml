@@ -1,0 +1,48 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  privacy:
+    runs-on: ubuntu-latest
+    env:
+      PLUGPRINT_DENY_IDENTIFIERS: ${{ secrets.PLUGPRINT_DENY_IDENTIFIERS }}
+      PLUGPRINT_DENY_NAMES: ${{ secrets.PLUGPRINT_DENY_NAMES }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Scan tracked files
+        run: python3 tools/privacy_scan.py --tree
+      - name: Scan pushed commits (messages, identities, changed files)
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            python3 tools/privacy_scan.py --range "${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }}"
+          elif [ -n "${{ github.event.before }}" ] && ! echo "${{ github.event.before }}" | grep -q '^0*$'; then
+            python3 tools/privacy_scan.py --range "${{ github.event.before }}..${{ github.sha }}"
+          else
+            python3 tools/privacy_scan.py --range "${{ github.sha }}"
+          fi
+      - name: Import boundaries
+        run: python3 tools/check_boundaries.py
+
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: |
+          sudo apt-get update && sudo apt-get install -y libsndfile1
+          pip install -e ".[dev]"
+      - name: Fast suite
+        run: pytest -q

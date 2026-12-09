@@ -1,0 +1,165 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "plugprint.report/1",
+  "title": "Validation report",
+  "type": "object",
+  "required": [
+    "schema",
+    "id",
+    "created_utc",
+    "code_version",
+    "target",
+    "capture_id",
+    "model_id",
+    "floor_db",
+    "metrics",
+    "checks",
+    "verdict"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "plugprint.report/1"
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^rep_[0-9A-Za-z]+$"
+    },
+    "created_utc": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "code_version": {
+      "type": "string",
+      "pattern": "^git:[0-9a-f]{7,40}(\\+dirty)?$|^unversioned$"
+    },
+    "target": {
+      "type": "object",
+      "required": [
+        "kind",
+        "ref",
+        "provenance"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "enum": [
+            "benchmark",
+            "plugin"
+          ]
+        },
+        "ref": {
+          "type": "string",
+          "minLength": 1
+        },
+        "version": {
+          "type": "string"
+        },
+        "provenance": {
+          "enum": [
+            "benchmark",
+            "third_party"
+          ]
+        }
+      }
+    },
+    "capture_id": {
+      "type": "string"
+    },
+    "model_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "floor_db": {
+      "type": "number"
+    },
+    "metrics": {
+      "type": "object",
+      "description": "Metric values per split and measurement"
+    },
+    "checks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "name",
+          "value",
+          "limit",
+          "passed",
+          "core"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "value": {},
+          "limit": {},
+          "passed": {
+            "type": "boolean"
+          },
+          "core": {
+            "type": "boolean"
+          },
+          "note": {
+            "type": "string"
+          },
+          "applicable": {
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    "verdict": {
+      "type": "object",
+      "required": [
+        "outcome",
+        "reasons"
+      ],
+      "properties": {
+        "outcome": {
+          "enum": [
+            "pass",
+            "pass_with_limits",
+            "fail",
+            "unmodellable"
+          ]
+        },
+        "reasons": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "failing_property": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "evidence": {
+          "type": "object"
+        },
+        "suggested_mode": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "limitations": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "failure_cases": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    }
+  }
+}

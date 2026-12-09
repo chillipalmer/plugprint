@@ -1,0 +1,105 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "plugprint.model_package/1",
+  "title": "Model package: one fitted candidate (data only)",
+  "type": "object",
+  "required": [
+    "schema",
+    "id",
+    "created_utc",
+    "code_version",
+    "family",
+    "sample_rate_hz",
+    "latency_samples",
+    "oversampling",
+    "provenance",
+    "capture_id",
+    "tensors",
+    "config"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "plugprint.model_package/1"
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^mdl_[0-9A-Za-z]+$"
+    },
+    "created_utc": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "code_version": {
+      "type": "string",
+      "pattern": "^git:[0-9a-f]{7,40}(\\+dirty)?$|^unversioned$"
+    },
+    "family": {
+      "enum": [
+        "fir",
+        "wiener_hammerstein",
+        "recurrent"
+      ]
+    },
+    "sample_rate_hz": {
+      "type": "integer",
+      "minimum": 8000
+    },
+    "latency_samples": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "oversampling": {
+      "type": "integer",
+      "enum": [
+        1,
+        4
+      ]
+    },
+    "provenance": {
+      "enum": [
+        "benchmark",
+        "third_party"
+      ]
+    },
+    "capture_id": {
+      "type": "string"
+    },
+    "tensors": {
+      "type": "object",
+      "description": "Tensor name to shape, checked against the weights file before loading",
+      "additionalProperties": {
+        "type": "array",
+        "items": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "maxItems": 4
+      }
+    },
+    "weights_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "config": {
+      "type": "object"
+    },
+    "conditioning": {
+      "type": "object"
+    },
+    "runtime_limits": {
+      "type": "object",
+      "properties": {
+        "max_input_peak": {
+          "type": "number"
+        },
+        "valid_sample_rates_hz": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          }
+        }
+      }
+    }
+  }
+}

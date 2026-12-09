@@ -1,0 +1,267 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "plugprint.capture/1",
+  "title": "Capture record: one target at one snapshot",
+  "type": "object",
+  "required": [
+    "schema",
+    "id",
+    "created_utc",
+    "code_version",
+    "target",
+    "render",
+    "experiments",
+    "profile",
+    "splits"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "plugprint.capture/1"
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^cap_[0-9A-Za-z]+$"
+    },
+    "created_utc": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "code_version": {
+      "type": "string",
+      "pattern": "^git:[0-9a-f]{7,40}(\\+dirty)?$|^unversioned$"
+    },
+    "target": {
+      "type": "object",
+      "required": [
+        "kind",
+        "ref",
+        "provenance"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "enum": [
+            "benchmark",
+            "plugin"
+          ]
+        },
+        "ref": {
+          "type": "string",
+          "minLength": 1
+        },
+        "version": {
+          "type": "string"
+        },
+        "provenance": {
+          "enum": [
+            "benchmark",
+            "third_party"
+          ]
+        }
+      }
+    },
+    "render": {
+      "type": "object",
+      "required": [
+        "sample_rate_hz",
+        "block_size",
+        "mode",
+        "channels_in",
+        "channels_out"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "sample_rate_hz": {
+          "type": "integer",
+          "minimum": 8000
+        },
+        "block_size": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "mode": {
+          "enum": [
+            "offline"
+          ]
+        },
+        "channels_in": {
+          "const": 1
+        },
+        "channels_out": {
+          "const": 1
+        },
+        "reported_latency_samples": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "measured_latency_samples": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        }
+      }
+    },
+    "experiments": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "profile": {
+      "type": "object",
+      "required": [
+        "linear",
+        "memory_seconds",
+        "time_invariant",
+        "deterministic",
+        "rate_dependent",
+        "block_size_dependent",
+        "repeatability_floor_db",
+        "latency_samples"
+      ],
+      "properties": {
+        "linear": {
+          "type": "boolean"
+        },
+        "memory_seconds": {
+          "type": "number",
+          "minimum": 0
+        },
+        "time_invariant": {
+          "type": "boolean"
+        },
+        "deterministic": {
+          "type": "boolean"
+        },
+        "rate_dependent": {
+          "type": "boolean"
+        },
+        "block_size_dependent": {
+          "type": "boolean"
+        },
+        "repeatability_floor_db": {
+          "type": "number"
+        },
+        "latency_samples": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "headroom_ok": {
+          "type": "boolean"
+        },
+        "evidence": {
+          "type": "object"
+        }
+      }
+    },
+    "splits": {
+      "type": "object",
+      "required": [
+        "train",
+        "dev",
+        "test"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "train": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "signal_id",
+              "input",
+              "output"
+            ],
+            "properties": {
+              "signal_id": {
+                "type": "string"
+              },
+              "input": {
+                "type": "string",
+                "pattern": "^(?![/\\\\~])(?![A-Za-z]:)(?!.*\\.\\.)[^\\0]+$",
+                "description": "Path relative to the data root"
+              },
+              "output": {
+                "type": "string",
+                "pattern": "^(?![/\\\\~])(?![A-Za-z]:)(?!.*\\.\\.)[^\\0]+$",
+                "description": "Path relative to the data root"
+              },
+              "seconds": {
+                "type": "number"
+              }
+            }
+          }
+        },
+        "dev": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "signal_id",
+              "input",
+              "output"
+            ],
+            "properties": {
+              "signal_id": {
+                "type": "string"
+              },
+              "input": {
+                "type": "string",
+                "pattern": "^(?![/\\\\~])(?![A-Za-z]:)(?!.*\\.\\.)[^\\0]+$",
+                "description": "Path relative to the data root"
+              },
+              "output": {
+                "type": "string",
+                "pattern": "^(?![/\\\\~])(?![A-Za-z]:)(?!.*\\.\\.)[^\\0]+$",
+                "description": "Path relative to the data root"
+              },
+              "seconds": {
+                "type": "number"
+              }
+            }
+          }
+        },
+        "test": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "signal_id",
+              "input",
+              "output"
+            ],
+            "properties": {
+              "signal_id": {
+                "type": "string"
+              },
+              "input": {
+                "type": "string",
+                "pattern": "^(?![/\\\\~])(?![A-Za-z]:)(?!.*\\.\\.)[^\\0]+$",
+                "description": "Path relative to the data root"
+              },
+              "output": {
+                "type": "string",
+                "pattern": "^(?![/\\\\~])(?![A-Za-z]:)(?!.*\\.\\.)[^\\0]+$",
+                "description": "Path relative to the data root"
+              },
+              "seconds": {
+                "type": "number"
+              }
+            }
+          }
+        }
+      }
+    },
+    "measurements": {
+      "type": "string",
+      "pattern": "^(?![/\\\\~])(?![A-Za-z]:)(?!.*\\.\\.)[^\\0]+$",
+      "description": "Path relative to the data root"
+    }
+  }
+}

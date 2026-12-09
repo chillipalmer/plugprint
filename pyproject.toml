@@ -1,0 +1,37 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "plugprint"
+version = "0.1.0"
+description = "Measurement and modelling lab for audio effects"
+requires-python = ">=3.11"
+dependencies = [
+  "numpy>=1.26",
+  "scipy>=1.11",
+  "jsonschema>=4.20",
+  "pyyaml>=6.0",
+  "soundfile>=0.12",
+  "safetensors>=0.4",
+]
+
+[project.optional-dependencies]
+neural = ["torch>=2.2"]
+dev = ["pytest>=8"]
+
+[project.scripts]
+plugprint = "lab.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["lab*", "benchmarks*"]
+
+[tool.setuptools.package-data]
+benchmarks = ["registry.yaml"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+  "slow: long-running fits (B09 to B12 and neural models); run with -m slow",
+]
+addopts = "-m 'not slow'"

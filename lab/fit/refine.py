@@ -102,7 +102,10 @@ def schedule(profile: dict, fs: int, quick: bool = False, zero_dc: bool = False,
     secs, iters = (8.0, 10) if quick else (16.0, 30)
     rounds = [
         WHConfig(branches=1, coefs=48, a_taps=128, b_taps=b, fit_seconds=secs, iterations=iters),
-        WHConfig(branches=2, coefs=48, a_taps=64, b_taps=min(b, 2048), fit_seconds=secs, iterations=iters,
+        # 128 pre taps: a resonant pre filter (a band-pass before a clipper)
+        # rings for longer than 64 samples, and the curve magnifies the
+        # truncation at loud levels.
+        WHConfig(branches=2, coefs=48, a_taps=128, b_taps=min(b, 2048), fit_seconds=secs, iterations=iters,
                  seed=2),
         WHConfig(branches=1, coefs=48, a_taps=64, b_taps=b, fit_seconds=secs, iterations=iters, init="wiener"),
         WHConfig(branches=2, coefs=64, a_taps=128, b_taps=min(b, 2048), fit_seconds=2 * secs,

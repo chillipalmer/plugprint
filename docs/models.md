@@ -9,7 +9,10 @@
 | Recurrent | nonlinear with long memory | GRU cell with a linear readout and a direct gain |
 
 The 16x oversampler is four linear-phase half-band stages with at least 120 dB
-stop-band and an exact integer latency (58 samples at 48 kHz). 16x replaced
+stop-band and an exact integer latency (71 samples at 48 kHz). The
+base-rate stage is designed for 150 dB, which steepens its transition band so
+curve harmonics just above 24 kHz fold back into the audio band no more than
+they do in a cleanly oversampled target. 16x replaced
 the original 4x because 4x folds enough curve harmonics back into the audio
 band that clones fail the aliasing rule against cleanly oversampled targets. It is fixed in the package and
 cannot change at playback.

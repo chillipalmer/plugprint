@@ -11,6 +11,7 @@ import numpy as np
 from scipy import signal
 
 OVERSAMPLE = 16
+BASE_STOP_DB = 150.0
 
 
 # ---------------------------------------------------------------- FIR
@@ -54,17 +55,20 @@ def fir_grad(g: np.ndarray, x: np.ndarray, taps: int) -> np.ndarray:
 # ---------------------------------------------------------------- oversampling
 
 
-def halfband(fs_low: float, passband_hz: float = 20_000.0, stop_db: float = 120.0) -> np.ndarray:
-    """Linear-phase Kaiser half-band low-pass for a 2x stage at 2 * fs_low.
+def halfband(fs_low: float, passband_hz: float = 20_000.0, stop_db: float = 120.0,
+             stop_hz: float | None = None) -> np.ndarray:
+    """Linear-phase Kaiser low-pass for a 2x stage at 2 * fs_low.
 
-    The transition band is symmetric about fs_low / 2, so passband_hz maps to a
-    stop-band edge at fs_low - passband_hz.
+    By default the transition band is symmetric about fs_low / 2 (a half-band
+    filter), so passband_hz maps to a stop-band edge at fs_low - passband_hz.
+    Pass stop_hz to place the stop-band edge elsewhere.
     """
     fs_hi = 2 * fs_low
-    width = (fs_low - 2 * passband_hz) / (fs_hi / 2)
+    stop = fs_low - passband_hz if stop_hz is None else stop_hz
+    width = (stop - passband_hz) / (fs_hi / 2)
     n, beta = signal.kaiserord(stop_db, width)
     n += (n + 1) % 2          # odd length
-    h = signal.firwin(n, fs_low / 2, window=("kaiser", beta), fs=fs_hi)
+    h = signal.firwin(n, (passband_hz + stop) / 2, window=("kaiser", beta), fs=fs_hi)
     return h / h.sum()
 
 
@@ -78,7 +82,11 @@ class OversamplerSpec:
         if 2 ** stages != factor or stages < 1:
             raise ValueError("oversampling factor must be a power of two")
         self.factor = factor
-        self.stages = [halfband(fs * 2 ** s, passband_hz, stop_db) for s in range(stages)]
+        # The base-rate stage gets a deeper stop-band: curve harmonics just
+        # above fs / 2 fold back into the audio band through its transition
+        # band, and the targets we compare against use about 140 dB there.
+        self.stages = [halfband(fs * 2 ** s, passband_hz, BASE_STOP_DB if s == 0 else stop_db)
+                       for s in range(stages)]
         # Round-trip delay in samples at the highest rate: each symmetric stage
         # filter delays by (L - 1) / 2 at its own rate, once going up and once
         # coming down. Leading zeros on the last stage add one top-rate sample

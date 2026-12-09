@@ -62,7 +62,7 @@ def makes_no_even_harmonics(measurement, floor: float = 1e-4) -> bool:
         even = [abs(v) for v in (h[1], h[3]) if np.isfinite(v)]
         if even:
             worst = max(worst, max(even) / abs(h[0]))
-    return bool(measurement.tones) and worst < floor
+    return bool(measurement.tones) and bool(worst < floor)
 
 
 def quiet_ir(measurement):
@@ -94,9 +94,9 @@ def schedule(profile: dict, fs: int, quick: bool = False, zero_dc: bool = False,
     secs, iters = (8.0, 10) if quick else (16.0, 30)
     rounds = [
         WHConfig(branches=1, coefs=48, a_taps=128, b_taps=b, fit_seconds=secs, iterations=iters),
-        WHConfig(branches=1, coefs=48, a_taps=64, b_taps=b, fit_seconds=secs, iterations=iters, init="wiener"),
         WHConfig(branches=2, coefs=48, a_taps=64, b_taps=min(b, 2048), fit_seconds=secs, iterations=iters,
                  seed=2),
+        WHConfig(branches=1, coefs=48, a_taps=64, b_taps=b, fit_seconds=secs, iterations=iters, init="wiener"),
         WHConfig(branches=2, coefs=64, a_taps=128, b_taps=min(b, 2048), fit_seconds=2 * secs,
                  iterations=2 * iters, seed=3, init="wiener"),
     ]
@@ -127,6 +127,7 @@ def refine(capture: Capture, budget_s: float = 7200.0, quick: bool = False, prog
     t0 = time.monotonic()
     best = None
     history: list[float] = []
+    round_times: list[float] = []
     result = FitResult(None, rounds[0][0])
     for i, (family, cfg) in enumerate(rounds, 1):
         if best is not None and family != best[1].family and best[0] <= MARGIN * target:
@@ -134,6 +135,13 @@ def refine(capture: Capture, budget_s: float = 7200.0, quick: bool = False, prog
             # misses the threshold.
             result.stop_reason = "dev ESR meets the threshold with margin"
             break
+        elapsed = time.monotonic() - t0
+        if round_times and elapsed + round_times[-1] > budget_s:
+            # The next round would likely overrun the compute budget.
+            result.stop_reason = "compute budget used"
+            result.budget_exhausted = best[0] > target
+            break
+        round_start = time.monotonic()
         say(f"round {i}: {family} {cfg}")
         train, dev = split_pairs(_latency(family, cfg, fs))
         if family == "fir":
@@ -151,6 +159,7 @@ def refine(capture: Capture, budget_s: float = 7200.0, quick: bool = False, prog
         if model.latency != _latency(family, cfg, fs):
             dev = split_pairs(model.latency)[1]      # the fit chose another rate
         score = dev_esr(model, dev)
+        round_times.append(time.monotonic() - round_start)
         say(f"round {i}: dev ESR {score:.3e}")
         if best is None or score < best[0]:
             best = (score, model)

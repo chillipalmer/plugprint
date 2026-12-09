@@ -349,6 +349,17 @@ def fit_wh(train_pairs, sample_rate: int, cfg: WHConfig, progress=None, linear_i
         # Parallel paths: one branch straight through, the other taking each
         # allocation of the quiet response's poles and zeros in turn.
         starts = [[identity, c] for c in candidates[1:]] or [[identity]]
+        if linear_ir is not None:
+            # Also split the quiet response into a broadband part and a
+            # remainder: subtract the gain at DC or at Nyquist, which leaves
+            # a band-pass or a low-pass shaped second path.
+            h, d = np.asarray(linear_ir[0], float), int(linear_ir[1])
+            hd = h[d:d + cfg.a_taps].copy()
+            for c in (float(np.sum(h)), float(np.sum(h * (-1.0) ** np.arange(len(h))) * (-1.0) ** d)):
+                rest = hd.copy()
+                rest[0] -= c
+                if np.max(np.abs(rest)) > 1e-3 * np.max(np.abs(hd)):
+                    starts.append([identity, rest])
     else:
         starts = [[c] for c in candidates]
     best_start = None

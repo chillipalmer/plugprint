@@ -205,6 +205,53 @@ def _solve_adapted(build, cfg, r, lo, hi, say=None, passes=2):
             say(f"dynamic level knots: train ESR {esr:.3e}")
         if esr < best[0]:
             best = (esr, coef, unit)
+    if _shape(cfg) == "gain":
+        best = _try_kink(build, cfg, r, lo, hi, best, say)
+    return best
+
+
+KINK_GAP = 1e-4
+
+
+def _kink_unit(ke: int, w: float) -> np.ndarray:
+    """Uniform level knots plus three nearly coincident ones at w: the cubic
+    can then turn a corner there (a hard knee) without ringing either side."""
+    w = float(np.clip(w, 0.02, 0.98))
+    rest = np.linspace(0.0, 1.0, ke - 5)
+    rest = rest[np.abs(rest - w) > 2 * KINK_GAP]
+    rest = np.concatenate([rest, np.linspace(0.0, 1.0, ke + 5)[1:-1]])[: ke - 5]
+    unit = np.sort(np.concatenate([np.unique(rest)[: ke - 5], [w - KINK_GAP, w, w + KINK_GAP]]))
+    if len(unit) != ke - 2 or unit[0] != 0.0 or unit[-1] != 1.0 or np.any(np.diff(unit) <= 0):
+        return None
+    return unit
+
+
+def _try_kink(build, cfg, r, lo, hi, best, say=None):
+    """For a level-only gain, look for a corner: start where the fitted gain
+    bends most and search the corner position; keep it only if it fits better."""
+    from ..models.dynamic import surface
+    esr0, coef, unit = best
+    w = np.linspace(0.0, 1.0, 2001)
+    g = surface(np.full(len(w), 0.1 * r), lo + (hi - lo) * w, coef, r, lo, hi, unit)
+    w0 = float(w[np.argmax(np.abs(np.gradient(np.gradient(g))))])
+    tried = {}
+
+    def score(v):
+        u = _kink_unit(cfg.level_coefs, v)
+        if u is None:
+            return np.inf
+        if v not in tried:
+            c, e = _solve(build(u), cfg.input_coefs, cfg.level_coefs, "gain")
+            tried[v] = (e, c, u)
+        return tried[v][0]
+
+    res = optimize.minimize_scalar(score, bounds=(w0 - 0.03, w0 + 0.03), method="bounded",
+                                   options={"xatol": 1e-4, "maxiter": 14})
+    found = min(tried.values(), key=lambda t: t[0]) if tried else None
+    if found is not None and found[0] < esr0:
+        if say:
+            say(f"dynamic corner at {lo + (hi - lo) * float(res.x):.2f} dB: train ESR {found[0]:.3e}")
+        return found
     return best
 
 

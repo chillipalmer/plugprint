@@ -124,3 +124,13 @@ def test_require_denylists(repo, monkeypatch):
     monkeypatch.setenv("PLUGPRINT_DENY_IDENTIFIERS", "Jane Example")
     monkeypatch.setenv("PLUGPRINT_DENY_NAMES", "Acmeverb")
     assert ps.main(["--history", "--require-denylists"]) == 0
+
+
+def test_web_flow_committer_allowed_only_as_committer():
+    web = ps.WEB_FLOW_COMMITTER
+    s = scanner()
+    s.scan_identity("c1", GOOD, web)
+    assert not s.findings
+    s.scan_identity("c2", web, GOOD)
+    s.scan_identity("c3", GOOD, ("Somebody", "somebody@example.org"))
+    assert [f.where for f in s.findings] == ["c2", "c3"]

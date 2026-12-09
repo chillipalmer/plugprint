@@ -31,6 +31,9 @@ from dataclasses import dataclass
 from pathlib import Path
 
 APPROVED_IDENTITY = ("plugprint-dev", "plugprint-dev@users.invalid")
+# GitHub rewrites the committer to its own web-flow identity when a pull request
+# is rebase-merged. It identifies nobody, so it is allowed as committer only.
+WEB_FLOW_COMMITTER = ("GitHub", "noreply@github.com")
 
 MAX_FILE_BYTES = 1_000_000
 FIXTURES_DIR = "tests/fixtures/"
@@ -154,9 +157,12 @@ class Scanner:
 
     def scan_identity(self, where: str, author: tuple[str, str], committer: tuple[str, str]) -> None:
         for role, ident in (("author", author), ("committer", committer)):
-            if tuple(ident) != APPROVED_IDENTITY:
-                self.add(where, "identity", f"{role} is {ident[0]} <{ident[1]}>, expected "
-                         f"{APPROVED_IDENTITY[0]} <{APPROVED_IDENTITY[1]}>")
+            if tuple(ident) == APPROVED_IDENTITY:
+                continue
+            if role == "committer" and tuple(ident) == WEB_FLOW_COMMITTER:
+                continue
+            self.add(where, "identity", f"{role} is {ident[0]} <{ident[1]}>, expected "
+                     f"{APPROVED_IDENTITY[0]} <{APPROVED_IDENTITY[1]}>")
 
     def scan_file(self, path: str, data: bytes) -> None:
         suffix = Path(path).suffix.lower()

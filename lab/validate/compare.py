@@ -74,8 +74,11 @@ def compare(target: Measurement, clone: Measurement, profile: dict, family: str)
     rows.append(_check("phase_error_deg", worst_deg, t["phase_deg"], not fail_deg,
                        failing=summarise_range(fail_deg)))
 
-    latency_ok = clone.latency == target.latency
-    rows.append(_check("latency_samples", clone.latency, target.latency, latency_ok))
+    # Informational: rows are compared after each side's latency is removed,
+    # and a clone may need a few more samples than its target.
+    extra = clone.latency - target.latency
+    rows.append(_check("latency_samples", clone.latency, target.latency, True,
+                       note=(f"clone adds {extra} samples of latency" if extra > 0 else "")))
 
     # Harmonics, THD and DC from the stepped sines.
     h_db = h_deg = thd = dc = 0.0

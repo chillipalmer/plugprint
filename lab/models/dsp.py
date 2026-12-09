@@ -69,17 +69,32 @@ def halfband(fs_low: float, passband_hz: float = 20_000.0, stop_db: float = 120.
 
 
 class OversamplerSpec:
-    """Two half-band 2x stages; total delay is an exact integer of base samples."""
+    """Cascade of half-band 2x stages (factor 2, 4, 8 or 16); the up/down pair
+    delays the signal by an exact integer number of base samples."""
 
-    def __init__(self, fs: float, passband_hz: float = 20_000.0, stop_db: float = 120.0):
-        self.h1 = halfband(fs, passband_hz, stop_db)
-        h2 = halfband(2 * fs, passband_hz, stop_db)
-        # A leading zero at 4x adds a quarter-sample delay; pad until the pair's
-        # delay is a whole number of base samples.
-        while ((len(self.h1) - 1) * 2 + (len(h2) - 1)) % 4:
-            h2 = np.concatenate([[0.0], h2])
-        self.h2 = h2
-        self.latency = ((len(self.h1) - 1) * 2 + (len(self.h2) - 1)) // 4
+    def __init__(self, fs: float, factor: int = OVERSAMPLE, passband_hz: float = 20_000.0,
+                 stop_db: float = 120.0):
+        stages = int(round(math.log2(factor)))
+        if 2 ** stages != factor or stages < 1:
+            raise ValueError("oversampling factor must be a power of two")
+        self.factor = factor
+        self.stages = [halfband(fs * 2 ** s, passband_hz, stop_db) for s in range(stages)]
+        # Delay in samples at the highest rate; a leading zero on the last
+        # stage adds one such sample. Pad until it is a whole base sample.
+        def hi_delay():
+            return sum((len(h) - 1) * 2 ** (stages - s - 1) for s, h in enumerate(self.stages))
+        while hi_delay() % factor:
+            self.stages[-1] = np.concatenate([[0.0], self.stages[-1]])
+        self.latency = hi_delay() // factor
+
+    # Two-stage names kept for readability in the 4x case.
+    @property
+    def h1(self):
+        return self.stages[0]
+
+    @property
+    def h2(self):
+        return self.stages[1]
 
 
 def up2(x: np.ndarray, h: np.ndarray) -> np.ndarray:
@@ -102,20 +117,33 @@ def down2_adjoint(g: np.ndarray, h: np.ndarray, n: int) -> np.ndarray:
     return fir_adjoint(z, h)
 
 
-def up4(x, spec: OversamplerSpec):
-    return up2(up2(x, spec.h1), spec.h2)
+def up(x, spec: OversamplerSpec):
+    for h in spec.stages:
+        x = up2(x, h)
+    return x
 
 
-def up4_adjoint(g, spec: OversamplerSpec):
-    return up2_adjoint(up2_adjoint(g, spec.h2), spec.h1)
+def up_adjoint(g, spec: OversamplerSpec):
+    for h in reversed(spec.stages):
+        g = up2_adjoint(g, h)
+    return g
 
 
-def down4(v, spec: OversamplerSpec):
-    return down2(down2(v, spec.h2), spec.h1)
+def down(v, spec: OversamplerSpec):
+    for h in reversed(spec.stages):
+        v = down2(v, h)
+    return v
 
 
-def down4_adjoint(g, spec: OversamplerSpec, n4: int):
-    return down2_adjoint(down2_adjoint(g, spec.h1, n4 // 2), spec.h2, n4)
+def down_adjoint(g, spec: OversamplerSpec, n_hi: int):
+    sizes = [n_hi // 2 ** k for k in range(len(spec.stages))][::-1]   # lengths before each down2, lowest first
+    for h, n in zip(spec.stages, sizes):
+        g = down2_adjoint(g, h, n)
+    return g
+
+
+# 4x names used by earlier code and tests
+up4, up4_adjoint, down4, down4_adjoint = up, up_adjoint, down, down_adjoint
 
 
 class StreamUp2:
@@ -137,15 +165,20 @@ class StreamDown2:
 
 
 class StreamOversampler:
-    """Streaming 4x up, function, 4x down."""
+    """Streaming up, function, down."""
 
     def __init__(self, spec: OversamplerSpec, fn):
-        self.u1, self.u2 = StreamUp2(spec.h1), StreamUp2(spec.h2)
-        self.d2, self.d1 = StreamDown2(spec.h2), StreamDown2(spec.h1)
+        self.ups = [StreamUp2(h) for h in spec.stages]
+        self.downs = [StreamDown2(h) for h in reversed(spec.stages)]
         self.fn = fn
 
     def __call__(self, x):
-        return self.d1(self.d2(self.fn(self.u2(self.u1(x)))))
+        for u in self.ups:
+            x = u(x)
+        x = self.fn(x)
+        for d in self.downs:
+            x = d(x)
+        return x
 
 
 # ---------------------------------------------------------------- spline

@@ -53,7 +53,10 @@
       "type": "integer",
       "enum": [
         1,
-        4
+        2,
+        4,
+        8,
+        16
       ]
     },
     "provenance": {

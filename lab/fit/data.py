@@ -17,7 +17,16 @@ def aligned_pairs(view: DatasetView, split: str, model_latency: int):
     return out
 
 
-def chunks(pairs, seconds: float, chunk_s: float, context: int, fs: int, seed: int = 0):
+def level_balance(y: np.ndarray, fs: int, window_s: float = 0.02, floor: float = 1e-3) -> np.ndarray:
+    """Per-sample weight 1 / local RMS of the target, so quiet passages count as
+    much as loud ones (the squared error becomes a local relative error)."""
+    n = max(1, int(window_s * fs))
+    env = np.sqrt(np.convolve(y ** 2, np.ones(n) / n, mode="same"))
+    return 1.0 / np.maximum(env, floor)
+
+
+def chunks(pairs, seconds: float, chunk_s: float, context: int, fs: int, seed: int = 0,
+           balance: bool = False):
     """Chunks of training pairs, each with `context` leading samples that are
     rendered but not scored. Returns (x, y, mask) triples.
 
@@ -43,6 +52,8 @@ def chunks(pairs, seconds: float, chunk_s: float, context: int, fs: int, seed: i
         xs, ys = x[a:start + n], y[a:start + n]
         mask = np.zeros(len(xs))
         mask[start - a:] = 1.0
+        if balance:
+            mask *= level_balance(ys, fs)
         out.append((xs, ys, mask))
     return out
 

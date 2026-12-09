@@ -28,6 +28,9 @@ class WHConfig:
     chunk_s: float = 1.0
     iterations: int = 30
     seed: int = 0
+    oversampling: int = dsp.OVERSAMPLE
+    #: weight the loss by 1 / local level so quiet passages are fitted too
+    balance: bool = False
     #: "split" tries every allocation of the best linear approximation's poles
     #: and zeros to the pre filter; "hammerstein" starts with an identity pre
     #: filter; "wiener" puts the whole approximation before the curve
@@ -46,10 +49,10 @@ class _Branch:
 
 def _forward_branch(br: _Branch, x, spec):
     u = dsp.fir(x, br.a)
-    U = dsp.up4(u, spec)
+    U = dsp.up(u, spec)
     curve = dsp.CubicCurve(br.coef, br.r)
     V = curve(U)
-    v = dsp.down4(V, spec)
+    v = dsp.down(V, spec)
     return u, U, curve, v, dsp.fir(v, br.b)
 
 
@@ -60,7 +63,7 @@ def _features(br: _Branch, U, spec, n):
     lo, hi = U < -br.r, U > br.r
     for j in range(len(br.coef)):
         phi = B[:, j].toarray().ravel()
-        cols[:, j] = dsp.fir(dsp.down4(phi, spec), br.b)
+        cols[:, j] = dsp.fir(dsp.down(phi, spec), br.b)
     # Linear extrapolation beyond the range follows the edge basis functions;
     # outside data is rare in training, so its slope term is left to the edges.
     del lo, hi
@@ -81,7 +84,7 @@ def _solve_coefs(branches, data, spec, ridge=1e-10, smooth=1e-9, unsupported=1e-
     for x, y, mask in data:
         cols = []
         for br in branches:
-            U = dsp.up4(dsp.fir(x, br.a), spec)
+            U = dsp.up(dsp.fir(x, br.a), spec)
             cols.append(_features(br, U, spec, len(x)))
         F = np.concatenate(cols, axis=1) * mask[:, None]
         G += F.T @ F
@@ -171,9 +174,9 @@ def _loss_and_grad_a(branches, data, spec):
         den += float(np.sum((y * mask) ** 2))
         for i, (br, (u, U, curve, v, _)) in enumerate(zip(branches, parts)):
             gv = dsp.fir_adjoint(e, br.b)
-            gV = dsp.down4_adjoint(gv, spec, len(U))
+            gV = dsp.down_adjoint(gv, spec, len(U))
             gU = gV * curve.derivative(U)
-            gu = dsp.up4_adjoint(gU, spec)
+            gu = dsp.up_adjoint(gU, spec)
             grads[i] += dsp.fir_grad(gu, x, len(br.a))
     return loss / den, [2.0 * g / den for g in grads]
 
@@ -267,14 +270,14 @@ def fit_wh(train_pairs, sample_rate: int, cfg: WHConfig, progress=None) -> WHMod
     from scipy.optimize import minimize
 
     say = progress or (lambda msg: None)
-    spec = dsp.OversamplerSpec(sample_rate)
+    spec = dsp.OversamplerSpec(sample_rate, cfg.oversampling)
     context = cfg.a_taps + cfg.b_taps + 4 * spec.latency
-    data = chunks(train_pairs, cfg.fit_seconds, cfg.chunk_s, context, sample_rate, cfg.seed)
+    data = chunks(train_pairs, cfg.fit_seconds, cfg.chunk_s, context, sample_rate, cfg.seed, cfg.balance)
     rng = np.random.default_rng(cfg.seed)
 
     def set_ranges(branches):
         for br in branches:
-            peak = max(float(np.max(np.abs(dsp.up4(dsp.fir(x, br.a), spec)))) for x, _, _ in data)
+            peak = max(float(np.max(np.abs(dsp.up(dsp.fir(x, br.a), spec)))) for x, _, _ in data)
             br.r = RANGE_HEADROOM * peak
 
     def solve_linear_parts(branches):
@@ -340,4 +343,4 @@ def fit_wh(train_pairs, sample_rate: int, cfg: WHConfig, progress=None) -> WHMod
         if loss < best[0]:
             best = (loss, snapshot())
     params = [{"a": a, "coef": c, "r": r, "b": b} for a, c, r, b in best[1]]
-    return WHModel(sample_rate, params)
+    return WHModel(sample_rate, params, cfg.oversampling)

@@ -60,7 +60,7 @@ def refine(capture: Capture, budget_s: float = 7200.0, quick: bool = False, prog
     view = DatasetView(capture.record["splits"], "fit")
     target = CLONE["esr"]["linear" if prof["linear"] else "nonlinear"]
     family, rounds = schedule(prof, fs, quick)
-    latency = OversamplerSpec(fs).latency if family == "wiener_hammerstein" else 0
+    latency = OversamplerSpec(fs, rounds[0].oversampling).latency if family == "wiener_hammerstein" else 0
     train = aligned_pairs(view, "train", latency)
     dev = aligned_pairs(view, "dev", latency)
 

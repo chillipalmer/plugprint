@@ -5,17 +5,16 @@ from __future__ import annotations
 import numpy as np
 
 from .base import Model
-from .dsp import CubicCurve, OversamplerSpec, StreamFIR, StreamOversampler
+from .dsp import OVERSAMPLE, CubicCurve, OversamplerSpec, StreamFIR, StreamOversampler
 
 
 class WHModel(Model):
     family = "wiener_hammerstein"
-    oversampling = 4
-
-    def __init__(self, sample_rate: int, branches: list[dict]):
+    def __init__(self, sample_rate: int, branches: list[dict], oversampling: int = OVERSAMPLE):
         """branches: dicts with a (pre FIR), coef (spline coefficients), r (spline range), b (post FIR)."""
         super().__init__(sample_rate)
-        self.spec = OversamplerSpec(sample_rate)
+        self.oversampling = int(oversampling)
+        self.spec = OversamplerSpec(sample_rate, self.oversampling)
         self.latency = self.spec.latency
         self.branches = [{"a": np.asarray(br["a"], float), "coef": np.asarray(br["coef"], float),
                           "r": float(br["r"]), "b": np.asarray(br["b"], float)} for br in branches]
@@ -36,7 +35,7 @@ class WHModel(Model):
 
     def config(self):
         return {"branches": [{"a_taps": len(b["a"]), "coefs": len(b["coef"]), "r": b["r"], "b_taps": len(b["b"])}
-                             for b in self.branches], "oversampling": 4}
+                             for b in self.branches], "oversampling": self.oversampling}
 
     def tensors(self):
         out = {}
@@ -54,4 +53,4 @@ class WHModel(Model):
             if a.shape != (c["a_taps"],) or coef.shape != (c["coefs"],) or b.shape != (c["b_taps"],):
                 raise ValueError("Wiener-Hammerstein tensor shapes do not match the manifest")
             branches.append({"a": a, "coef": coef, "r": c["r"], "b": b})
-        return cls(sample_rate, branches)
+        return cls(sample_rate, branches, int(config.get("oversampling", 4)))

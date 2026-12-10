@@ -44,12 +44,14 @@ def fit_and_validate(capture: Capture, budget_s: float = 7200.0, quick: bool = F
 
 
 def run(kind: str, ref: str, preset: str = "full", budget_s: float = 7200.0, progress=None,
-        resume: bool = True) -> dict:
+        resume: bool = True, backend=None) -> dict:
     """With `resume`, a run of the same target and preset that was stopped
     part way (by the same code version) reuses its capture and continues
-    fitting after its last finished round."""
+    fitting after its last finished round. Pass `backend` to render through
+    an already configured backend (a plugin at fixed settings) instead of
+    opening one by kind and ref."""
     t0 = time.monotonic()
-    backend = open_backend(kind, ref)
+    backend = backend if backend is not None else open_backend(kind, ref)
     key = f"run_{kind}_{ref}_{preset}"
     state = checkpoint.load(key) if resume else None
     if state:

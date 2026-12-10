@@ -17,6 +17,11 @@ class RenderError(RuntimeError):
     plugin, never something to cut short quietly."""
 
 
+class RenderUnsupported(RenderError):
+    """The target refused a configuration (a sample rate, block size or bus
+    layout) when an instance was created. Nothing was rendered."""
+
+
 @dataclass(frozen=True)
 class TargetRef:
     kind: str          # "benchmark" or "plugin"

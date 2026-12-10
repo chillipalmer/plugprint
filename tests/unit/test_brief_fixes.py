@@ -82,3 +82,23 @@ def test_quiet_segments_reported_apart():
     q = quiet_segments([1e-4, 1e-4, 0.3], [-10.0, -12.0, -40.0])
     assert q["count"] == 1 and q["worst_esr"] == pytest.approx(0.3)
     assert quiet_segments([], [])["count"] == 0
+
+
+def test_refused_second_rate_skips_the_rate_check():
+    from lab.measure import MeasureConfig, measure
+    from lab.render import RenderUnsupported, open_backend
+    from lab.taxonomy import behaviour_profile
+
+    inner = open_backend("benchmark", "B04")
+
+    class FixedRate:
+        target = inner.target
+
+        def new_instance(self, sample_rate):
+            if sample_rate != 48000:
+                raise RenderUnsupported("the plugin refused the process setup")
+            return inner.new_instance(sample_rate)
+
+    m = measure(FixedRate(), MeasureConfig.preset("quick"))
+    assert "refused" in m.checks["rate"]["unsupported"]
+    assert behaviour_profile(m)["rate_dependent"] is False

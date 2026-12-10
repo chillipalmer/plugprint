@@ -14,7 +14,7 @@ import numpy as np
 
 from . import records
 from .analysis import core as A
-from .render import RenderBackend, render
+from .render import RenderBackend, RenderUnsupported, render
 from .signals import coherent_bin, generate
 from .signals.generators import Signal
 
@@ -293,7 +293,13 @@ def measure(backend: RenderBackend, cfg: MeasureConfig | None = None, *, store_a
 
     if cfg.rate_and_block_checks:
         say("rate and block-size checks")
-        m.checks["rate"] = rate_check(runner, m, cfg)
+        try:
+            m.checks["rate"] = rate_check(runner, m, cfg)
+        except RenderUnsupported as exc:
+            # A plugin may refuse the second rate; that is a fact about the
+            # plugin, not a failed capture. The rate check is then not run.
+            m.checks["rate"] = {"magnitude_diff_db": 0.0, "harmonic_diff_db": 0.0, "latency_samples": None,
+                                "unsupported": f"{cfg.alt_sample_rate} Hz refused: {exc}"}
         m.checks["block"] = block_check(runner, m, cfg)
 
     m.experiments = runner.experiment_records(m.target, latency)

@@ -1,0 +1,215 @@
+"""Render backend for real plugins, through the isolated host worker.
+
+Each instance is its own worker process (host/src/worker.cpp), so a plugin
+that crashes or hangs takes down only that process. Every request has a
+deadline; a missed deadline kills the worker and raises RenderError.
+
+The worker binary is found from $PLUGPRINT_HOST, else the default build
+location host/build/bin/plugprint-host. Bundle paths are passed in by the
+caller and never written to records: a target is identified by its TargetRef.
+"""
+from __future__ import annotations
+
+import json
+import os
+import select
+import subprocess
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import numpy as np
+
+from .base import RenderError, RenderUnsupported, TargetRef
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+DEFAULT_HOST = REPO_ROOT / "host" / "build" / "bin" / "plugprint-host"
+PROTOCOL = 1
+
+
+def host_binary() -> Path:
+    env = os.environ.get("PLUGPRINT_HOST")
+    return Path(env) if env else DEFAULT_HOST
+
+
+class Worker:
+    """One host worker process and its request/reply channel."""
+
+    def __init__(self, binary: Path | None = None, timeout_s: float = 30.0):
+        exe = Path(binary or host_binary())
+        if not exe.is_file():
+            raise RenderError("plugin host is not built (see host/CMakeLists.txt)")
+        self.timeout_s = timeout_s
+        self.proc = subprocess.Popen([str(exe)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                     stderr=subprocess.PIPE, bufsize=0)
+        self._buf = b""
+        hello = self.request({"cmd": "hello"})
+        if hello.get("protocol") != PROTOCOL:
+            self.kill()
+            raise RenderError(f"plugin host speaks protocol {hello.get('protocol')}, expected {PROTOCOL}")
+
+    # -------------------------------------------------------------- transport
+
+    def _read(self, n: int, deadline: float) -> bytes:
+        while len(self._buf) < n:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                self.kill()
+                raise RenderError("plugin host timed out (the plugin hung)")
+            ready, _, _ = select.select([self.proc.stdout], [], [], left)
+            if not ready:
+                continue
+            chunk = os.read(self.proc.stdout.fileno(), 1 << 20)
+            if not chunk:
+                code = self.proc.wait(timeout=5)
+                raise RenderError(f"plugin host exited (code {code}): the plugin crashed")
+            self._buf += chunk
+        out, self._buf = self._buf[:n], self._buf[n:]
+        return out
+
+    def request(self, msg: dict, payload: bytes = b"", timeout_s: float | None = None) -> dict:
+        if self.proc.poll() is not None:
+            raise RenderError("plugin host is not running")
+        deadline = time.monotonic() + (timeout_s or self.timeout_s)
+        try:
+            self.proc.stdin.write(json.dumps(msg).encode() + b"\n" + payload)
+            self.proc.stdin.flush()
+        except (BrokenPipeError, OSError) as exc:
+            code = self.proc.wait(timeout=5)
+            raise RenderError(f"plugin host exited (code {code}): the plugin crashed") from exc
+        reply = json.loads(self._line(deadline))
+        if not reply.get("ok"):
+            raise RenderError(f"plugin host: {reply.get('error', 'unknown error')}")
+        return reply
+
+    def _line(self, deadline: float) -> bytes:
+        while b"\n" not in self._buf:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                self.kill()
+                raise RenderError("plugin host timed out (the plugin hung)")
+            ready, _, _ = select.select([self.proc.stdout], [], [], left)
+            if not ready:
+                continue
+            chunk = os.read(self.proc.stdout.fileno(), 1 << 20)
+            if not chunk:
+                code = self.proc.wait(timeout=5)
+                raise RenderError(f"plugin host exited (code {code}): the plugin crashed")
+            self._buf += chunk
+        line, self._buf = self._buf.split(b"\n", 1)
+        return line
+
+    def read_samples(self, n: int, timeout_s: float | None = None) -> np.ndarray:
+        deadline = time.monotonic() + (timeout_s or self.timeout_s)
+        return np.frombuffer(self._read(4 * n, deadline), dtype="<f4").astype(np.float32)
+
+    # -------------------------------------------------------------- lifecycle
+
+    def kill(self) -> None:
+        if self.proc.poll() is None:
+            self.proc.kill()
+            self.proc.wait(timeout=5)
+
+    def close(self) -> None:
+        if self.proc.poll() is None:
+            try:
+                self.request({"cmd": "quit"}, timeout_s=5.0)
+            except RenderError:
+                pass
+            try:
+                self.proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                self.kill()
+        for f in (self.proc.stdin, self.proc.stdout, self.proc.stderr):
+            if f:
+                f.close()
+
+    def __del__(self):  # pragma: no cover - best effort cleanup
+        try:
+            self.close()
+        except Exception:
+            pass
+
+
+def list_effects(bundle: str | os.PathLike) -> list[dict]:
+    """The effect classes in a bundle: index, name, vendor, version, categories, class id."""
+    w = Worker()
+    try:
+        return w.request({"cmd": "load", "path": str(bundle)})["classes"]
+    finally:
+        w.close()
+
+
+class PluginInstance:
+    """One plugin instance in its own worker. Mono in, mono out."""
+
+    def __init__(self, backend: "PluginBackend", sample_rate: int):
+        self.worker = Worker(timeout_s=backend.timeout_s)
+        try:
+            self.worker.request({"cmd": "load", "path": str(backend.bundle)})
+            try:
+                info = self.worker.request({"cmd": "open", "class": backend.class_index,
+                                            "sample_rate": int(sample_rate), "max_block": backend.max_block,
+                                            "channels": backend.channels})
+            except RenderError as exc:
+                if self.worker.proc.poll() is None and "refused" in str(exc):
+                    raise RenderUnsupported(str(exc)) from exc
+                raise
+            if backend.state:
+                self.worker.request({"cmd": "set_state", **backend.state})
+            for pid, value in backend.params.items():
+                self.worker.request({"cmd": "set_param", "id": int(pid), "value": float(value)})
+        except RenderError:
+            self.worker.kill()
+            raise
+        self.channels = int(info["channels"])
+        self.max_block = int(info["max_block"])
+        self.tail = int(info["tail"])
+        self.reported_latency = int(self.worker.request({"cmd": "latency"})["latency"])
+        self.lr_max_diff = 0.0
+
+    def process_block(self, block: np.ndarray) -> np.ndarray:
+        x = np.ascontiguousarray(block, dtype="<f4").reshape(-1)
+        out = []
+        for start in range(0, len(x), self.max_block):
+            part = x[start:start + self.max_block]
+            reply = self.worker.request({"cmd": "process", "n": len(part)}, part.tobytes())
+            self.lr_max_diff = max(self.lr_max_diff, float(reply.get("lr_max_diff") or 0.0))
+            out.append(self.worker.read_samples(len(part)))
+        return np.concatenate(out) if out else np.zeros(0, np.float32)
+
+    def params(self) -> list[dict]:
+        return self.worker.request({"cmd": "params"})["params"]
+
+    def set_param(self, pid: int, value: float) -> None:
+        self.worker.request({"cmd": "set_param", "id": int(pid), "value": float(value)})
+
+    def get_state(self) -> dict:
+        r = self.worker.request({"cmd": "get_state"})
+        return {"component": r["component"], "controller": r["controller"]}
+
+    def set_state(self, state: dict) -> None:
+        self.worker.request({"cmd": "set_state", **state})
+
+    def close(self) -> None:
+        self.worker.close()
+
+
+@dataclass
+class PluginBackend:
+    """A plugin effect class at fixed settings.
+
+    `state` (from PluginInstance.get_state) and `params` (id -> normalised
+    value) are applied to every fresh instance, in that order.
+    """
+    target: TargetRef
+    bundle: Path
+    class_index: int = 0
+    state: dict | None = None
+    params: dict = field(default_factory=dict)
+    channels: str = "auto"
+    max_block: int = 4096
+    timeout_s: float = 30.0
+
+    def new_instance(self, sample_rate: int) -> PluginInstance:
+        return PluginInstance(self, sample_rate)

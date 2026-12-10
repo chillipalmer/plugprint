@@ -46,7 +46,13 @@ class WHConfig:
 
 # Curve range relative to the largest value seen in training; beyond it the
 # curve continues linearly.
-RANGE_HEADROOM = 1.25
+# The curve spans this multiple of the largest training input, and spline
+# coefficients with less than WEAK_SUPPORT of the best-supported one's data
+# are smoothed hard, so the curve continues straight (a clipper stays flat)
+# where training data is sparse: a loud tone at a resonant pre filter's peak
+# drives the curve further than most training material does.
+RANGE_HEADROOM = 1.5
+WEAK_SUPPORT = 1e-2
 # Curve/post-filter alternations once a start is chosen (screening uses 2).
 DEEP_ALTERNATIONS = 4
 
@@ -107,7 +113,7 @@ def _solve_coefs(branches, data, spec, ridge=1e-10, smooth=1e-9, unsupported=1e-
     for br in branches:
         n = len(br.coef)
         sup = support[i:i + n]
-        weak = sup < 1e-4 * sup.max()
+        weak = sup < WEAK_SUPPORT * sup.max()
         for j in range(n - 2):
             w = unsupported if weak[j:j + 3].any() else smooth
             d = np.zeros(n)

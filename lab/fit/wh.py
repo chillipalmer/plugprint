@@ -281,9 +281,10 @@ def split_candidates(bla: np.ndarray, fs: float, taps: int, order: int = 4, limi
 
 
 REMAINDER_PASS_HZ = (19_000.0, 23_000.0)
+REMAINDER_WINDOW = 4096
 
 
-def _remainder(h: np.ndarray, c: float, fs: int, taps: int, n: int = 4096) -> np.ndarray:
+def _remainder(h: np.ndarray, c: float, fs: int, taps: int, n: int = REMAINDER_WINDOW) -> np.ndarray:
     """The quiet response minus a broadband gain c, faded out above the audio
     band. The target's own band limiting near fs / 2 is in the measured
     response but not in a flat gain, so subtracting c there would leave a
@@ -299,7 +300,7 @@ def _remainder(h: np.ndarray, c: float, fs: int, taps: int, n: int = 4096) -> np
 def _rational_remainder(h: np.ndarray, c: float, fs: int, taps: int, order: int):
     """Impulse response of a stable rational fit to the quiet response minus
     the broadband gain c, or None when the fit is unstable."""
-    rest = np.asarray(h[:4096], float).copy()
+    rest = np.asarray(h[:REMAINDER_WINDOW], float).copy()
     rest[0] -= c
     num, den = _iir_fit(rest, fs, order)
     if not np.all(np.abs(np.roots(den)) < 0.9999):
@@ -392,7 +393,11 @@ def fit_wh(train_pairs, sample_rate: int, cfg: WHConfig, progress=None, linear_i
             # a band-pass or a low-pass shaped second path.
             h, d = np.asarray(linear_ir[0], float), int(linear_ir[1])
             hd = h[d:d + cfg.a_taps].copy()
-            for c in (float(np.sum(h)), float(np.sum(h * (-1.0) ** np.arange(len(h))) * (-1.0) ** d)):
+            # Gains over the same window the remainder is formed from: the
+            # whole measured response also sums its pre-ringing and far tail,
+            # which would leave a broadband residue in the second path.
+            hw = h[d:d + REMAINDER_WINDOW]
+            for c in (float(np.sum(hw)), float(np.sum(hw * (-1.0) ** np.arange(len(hw))))):
                 rest = _remainder(h[d:], c, sample_rate, cfg.a_taps)
                 if np.max(np.abs(rest)) > 1e-3 * np.max(np.abs(hd)):
                     starts.append([identity, rest])

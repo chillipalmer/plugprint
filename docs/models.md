@@ -7,6 +7,7 @@
 | FIR | profile is linear | one least-squares FIR, length from the measured memory |
 | Wiener-Hammerstein | nonlinear, static or short memory | per branch: FIR, cubic spline curve at 16x oversampling, FIR; one or two branches |
 | Level-dependent curve | nonlinear with long memory | peak or RMS level detector with attack and release, then a cubic spline surface F(x, level) = x * S(x, level) + D(level); optionally 16x oversampled |
+| Bias-shifted curve | nonlinear with long memory, tried after the first level-dependent round | the same detector, as a linear envelope z; one cubic spline curve whose input is shifted by a level-dependent bias: y = f(x + B(z)) + D(z), 16x oversampled |
 | Recurrent | long memory that the level-dependent curve does not describe | GRU cell with a linear readout and a direct gain |
 
 The 16x oversampler is four linear-phase half-band stages with at least 120 dB
@@ -53,7 +54,13 @@ hides the detector. The base-rate surface is kept instead when it fits
 better (a target that does not band-limit its output). A second round keeps
 the detector and fits a gain that depends on level only, as a compressor's
 does; its level knots can gather into a corner at a searched knee position,
-so a hard knee fits without ringing either side of it.
+so a hard knee fits without ringing either side of it. A bias round keeps the
+same detector and fits one static curve whose operating point moves with the
+envelope, as a saturating stage with a level-dependent bias does. The curve,
+bias and offset splines are fitted together by Levenberg-Marquardt through
+the oversampler. With far fewer unknowns than the surface, the curve's shape
+at loud levels is pinned by all the data. Validation keeps whichever family
+scores best on the dev split.
 
 Wiener-Hammerstein fits start from every allocation of the best linear
 approximation's poles and zeros to the pre filter, then alternate exact least

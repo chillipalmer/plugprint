@@ -16,6 +16,7 @@ from . import checkpoint
 from . import recurrent as rec
 from .data import aligned_pairs, dev_esr
 from .linear import fit_fir, taps_for
+from .bias import BiasConfig, fit_bias
 from .dynamic import DynConfig, fit_dynamic
 from .wh import WHConfig, fit_wh
 
@@ -87,7 +88,12 @@ def schedule(profile: dict, fs: int, quick: bool = False, zero_dc: bool = False,
         # The second round keeps the first round's detector and tries a gain
         # that depends on level only (a compressor): fewer unknowns, no
         # ripple along the input.
+        # The bias round keeps the first round's detector and tries one
+        # curve whose operating point moves with the envelope (a saturator
+        # with a level-dependent bias): few unknowns, so the curve's loud
+        # shape is pinned by all the data.
         rounds = [("dynamic_curve", DynConfig(input_coefs=24, level_coefs=16, fit_seconds=secs, symmetric=symmetric)),
+                  ("bias_curve", BiasConfig(fit_seconds=secs / 2)),
                   ("dynamic_curve", DynConfig(input_coefs=8, level_coefs=24, fit_seconds=secs, seed=1,
                                               gain_only=True)),
                   ("dynamic_curve", DynConfig(input_coefs=32, level_coefs=24, fit_seconds=secs, seed=2,
@@ -115,8 +121,17 @@ def schedule(profile: dict, fs: int, quick: bool = False, zero_dc: bool = False,
     return [("wiener_hammerstein", replace(r, zero_dc=zero_dc)) for r in rounds]
 
 
+LEVEL_FAMILIES = ("dynamic_curve", "bias_curve")
+
+
+def _group(family: str) -> str:
+    """Families that share a detector count as one when deciding whether a
+    fallback family is worth trying."""
+    return "level" if family in LEVEL_FAMILIES else family
+
+
 def _latency(family: str, cfg, fs: int) -> int:
-    if family in ("wiener_hammerstein", "dynamic_curve") and cfg.oversampling > 1:
+    if family in ("wiener_hammerstein", "dynamic_curve", "bias_curve") and cfg.oversampling > 1:
         return OversamplerSpec(fs, cfg.oversampling).latency
     return 0
 
@@ -139,6 +154,7 @@ def refine(capture: Capture, budget_s: float = 7200.0, quick: bool = False, prog
 
     t0 = time.monotonic()
     best = None
+    detector_from = None
     history: list[float] = []
     round_times: list[float] = []
     result = FitResult(None, rounds[0][0])
@@ -148,6 +164,8 @@ def refine(capture: Capture, budget_s: float = 7200.0, quick: bool = False, prog
     if state:
         from ..package import load_package
         best = (state["best_score"], load_package(state["best_model"])[1])
+        if best[1].family in LEVEL_FAMILIES:
+            detector_from = best[1]
         history, round_times, done = state["history"], state["round_times"], state["done"]
         t0 -= state["elapsed"]
         say(f"resuming after round {done} (best dev ESR {best[0]:.3e})")
@@ -166,7 +184,7 @@ def refine(capture: Capture, budget_s: float = 7200.0, quick: bool = False, prog
             break
         if i <= done:
             continue
-        if best is not None and family != best[1].family and best[0] <= MARGIN * target:
+        if best is not None and _group(family) != _group(best[1].family) and best[0] <= MARGIN * target:
             # A fallback family is only worth its cost when the current one
             # misses the threshold.
             result.stop_reason = "dev ESR meets the threshold with margin"
@@ -192,12 +210,18 @@ def refine(capture: Capture, budget_s: float = 7200.0, quick: bool = False, prog
             model = rec.fit_recurrent(train, fs, replace(cfg, time_limit_s=max(60.0, left * 0.8)),
                                       init=prev, progress=say)
         elif family == "dynamic_curve":
-            prev = best[1] if best and best[1].family == "dynamic_curve" else None
-            model = fit_dynamic(train, fs, cfg, progress=say, start=prev)
+            model = fit_dynamic(train, fs, cfg, progress=say, start=detector_from)
+        elif family == "bias_curve":
+            if detector_from is None:
+                continue
+            model = fit_bias(train, fs, cfg, detector_from, progress=say)
         else:
             left = budget_s - (time.monotonic() - t0)
             model = fit_wh(train, fs, replace(cfg, time_limit_s=max(60.0, left * 0.8)), progress=say,
                            linear_ir=quiet_ir(capture.measurement))
+        if family in LEVEL_FAMILIES:
+            # Later level-dependent rounds keep the first one's detector.
+            detector_from = detector_from or model
         if model.latency != _latency(family, cfg, fs):
             dev = split_pairs(model.latency)[1]      # the fit chose another rate
         score = dev_esr(model, dev)
@@ -208,7 +232,8 @@ def refine(capture: Capture, budget_s: float = 7200.0, quick: bool = False, prog
         history.append(best[0])
         if resume:
             keep(i)
-        structure = {"wiener_hammerstein": STRUCTURE_ESR, "dynamic_curve": DYNAMIC_STRUCTURE_ESR}
+        structure = {"wiener_hammerstein": STRUCTURE_ESR, "dynamic_curve": DYNAMIC_STRUCTURE_ESR,
+                     "bias_curve": DYNAMIC_STRUCTURE_ESR}
         goal = (min(MARGIN * target, structure[family]) if family in structure
                 else MARGIN * target)
         if best[0] <= goal:

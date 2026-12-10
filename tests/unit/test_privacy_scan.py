@@ -31,6 +31,18 @@ def test_name_rule_skips_notice():
     assert not s.findings
 
 
+def test_name_rule_skips_host_sources_only():
+    s = scanner(identifiers=["Jane Example"], names=["Acmeverb"])
+    s.scan_file("host/src/worker.cpp", b"using namespace Acmeverb;\n")
+    s.scan_file("host/CMakeLists.txt", b"# Acmeverb SDK\n")
+    assert not s.findings
+    s.scan_file("host/src/worker.cpp", b"// by Jane Example\n")
+    s.scan_file("host/README.md", b"Acmeverb\n")
+    s.scan_file("docs/host.md", b"Acmeverb\n")
+    s.scan_file("lab/render/host.cpp", b"Acmeverb\n")
+    assert [f.rule for f in s.findings] == ["identifier", "name", "name", "name"]
+
+
 def test_absolute_paths_and_secrets():
     home = "/" + "home/someone/project"
     win = "C:" + "\\Users\\someone\\x"

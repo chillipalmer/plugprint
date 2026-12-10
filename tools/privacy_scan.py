@@ -50,6 +50,11 @@ GUARDED_EXTENSIONS = {
 # Files where legally required third-party notices live; exempt from the
 # name rule, never from the identifier rule.
 NAME_RULE_EXEMPT = {"NOTICE"}
+# Native host sources must spell the plugin SDK's own namespaces, headers and
+# download location (owner decision, 2026-12-10). Only the name rule is lifted
+# there; identifiers, paths and secrets are still checked.
+NAME_RULE_EXEMPT_DIRS = ("host/",)
+NAME_RULE_EXEMPT_SUFFIXES = {".cpp", ".h", ".mm", ".txt", ".cmake"}
 
 ABSOLUTE_PATH_PATTERNS = [
     re.compile(r"(?<![\w.~])/(?:home|Users)/[A-Za-z0-9._-]+"),
@@ -179,7 +184,14 @@ class Scanner:
             text = data.decode("utf-8")
         except UnicodeDecodeError:
             return
-        self.scan_text(path, text, name_rule=Path(path).name not in NAME_RULE_EXEMPT)
+        self.scan_text(path, text, name_rule=not name_rule_exempt(path))
+
+
+def name_rule_exempt(path: str) -> bool:
+    p = Path(path)
+    if p.name in NAME_RULE_EXEMPT:
+        return True
+    return path.startswith(NAME_RULE_EXEMPT_DIRS) and p.suffix.lower() in NAME_RULE_EXEMPT_SUFFIXES
 
 
 def binary_metadata(suffix: str, data: bytes) -> str | None:

@@ -6,7 +6,7 @@ Privacy is enforced by automated checks at commit, push, CI and release time.
 | --- | --- |
 | Commits use the project identity only | `tools/setup_repo.sh` sets it per clone; the pre-push hook and CI reject any other author or committer |
 | No personal identifiers in files or messages | `tools/privacy_scan.py` with a denylist kept outside the repository |
-| No names of other software or companies in public text | Second denylist, same scanner; `NOTICE` is exempt |
+| No names of other software or companies in public text | Second denylist, same scanner; `NOTICE` is exempt, and so are C++ and CMake files under `host/`, which must use the plugin SDK's own names (only the name rule is lifted there) |
 | No absolute local paths | Scanner pattern check; record writers store paths relative to the data root |
 | No credit trailers in commit messages | `commit-msg` hook and CI |
 | No captures, datasets, weights or plugin binaries | Extension guard outside `tests/fixtures/`, 1 MB file limit, 1 MB fixture budget |

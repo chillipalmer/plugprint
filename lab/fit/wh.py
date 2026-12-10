@@ -55,6 +55,7 @@ class WHConfig:
 # training material does. A wider range costs resolution near zero.
 RANGE_HEADROOM = 1.25
 WEAK_SUPPORT = 1e-2
+CORNER_GAIN = 0.9
 # Curve/post-filter alternations once a start is chosen (screening uses 2).
 DEEP_ALTERNATIONS = 4
 
@@ -484,7 +485,8 @@ def fit_wh(train_pairs, sample_rate: int, cfg: WHConfig, progress=None, linear_i
 def _try_corners(best, branches, data, spec, solve_linear_parts, say):
     """Per branch, gather knots into sharp corners where the curve bends most
     (a hard clipper's knees), nudged by a fraction of the local knot gap;
-    keep a change only if the training loss improves."""
+    keep a change only if the training loss improves clearly: on a smooth
+    curve a corner barely changes the loss but can add ripple at low level."""
     def restore(snap):
         for br, (a, c, r, b, u) in zip(branches, snap):
             br.a, br.coef, br.r, br.b, br.unit = a.copy(), c.copy(), r, b.copy(), None if u is None else u.copy()
@@ -506,7 +508,7 @@ def _try_corners(best, branches, data, spec, solve_linear_parts, say):
             solve_linear_parts(branches, DEEP_ALTERNATIONS)
             loss = _loss_and_grad_a(branches, data, spec)[0]
             say(f"wh corners, branch {i + 1}, shift {shift:+.1f}: train ESR {loss:.3e}")
-            if loss < best[0]:
+            if loss < CORNER_GAIN * best[0]:
                 best = (loss, [(b.a.copy(), b.coef.copy(), b.r, b.b.copy(),
                                 None if b.unit is None else b.unit.copy()) for b in branches])
     restore(best[1])

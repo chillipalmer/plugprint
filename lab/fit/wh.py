@@ -296,6 +296,20 @@ def _remainder(h: np.ndarray, c: float, fs: int, taps: int, n: int = 4096) -> np
     return np.fft.irfft(H, n)[:taps]
 
 
+def _rational_remainder(h: np.ndarray, c: float, fs: int, taps: int, order: int):
+    """Impulse response of a stable rational fit to the quiet response minus
+    the broadband gain c, or None when the fit is unstable."""
+    rest = np.asarray(h[:4096], float).copy()
+    rest[0] -= c
+    num, den = _iir_fit(rest, fs, order)
+    if not np.all(np.abs(np.roots(den)) < 0.9999):
+        return None
+    imp = np.zeros(taps)
+    imp[0] = 1.0
+    out = signal.lfilter(num, den, imp)
+    return out if np.all(np.isfinite(out)) else None
+
+
 def fit_wh(train_pairs, sample_rate: int, cfg: WHConfig, progress=None, linear_ir=None) -> WHModel:
     """linear_ir: optional (impulse response, delay) of the target measured at
     a quiet level. Its poles and zeros seed the pre/post split far better than
@@ -382,6 +396,13 @@ def fit_wh(train_pairs, sample_rate: int, cfg: WHConfig, progress=None, linear_i
                 rest = _remainder(h[d:], c, sample_rate, cfg.a_taps)
                 if np.max(np.abs(rest)) > 1e-3 * np.max(np.abs(hd)):
                     starts.append([identity, rest])
+                    # Low-order rational fits of the remainder: effect filters
+                    # are low order, and the fit removes the truncation and
+                    # band-edge ripple the faded remainder keeps.
+                    for order in (2, 4):
+                        smooth = _rational_remainder(h[d:], c, sample_rate, cfg.a_taps, order)
+                        if smooth is not None:
+                            starts.append([identity, smooth])
     else:
         starts = [[c] for c in candidates]
     best_start = None

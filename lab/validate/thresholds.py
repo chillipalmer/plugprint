@@ -19,6 +19,13 @@ CLONE = {
     "dynamics_tau_rel": 0.10,
     "dynamics_gain_db": 0.5,
     "stability_dc_fs": 1e-4,
+    # Ringing left in the last second of silence after each stability test
+    # (RMS with DC removed): catches oscillation and limit cycles that keep a
+    # zero mean and so pass the DC check.
+    "stability_tail_rms_fs": 1e-4,
+    # Largest output peak allowed for inputs up to +6 dBFS (+24 dBFS, the
+    # same bound the measurement uses to accept +6 dBFS headroom).
+    "stability_max_peak_fs": 16.0,
     "reproducibility_db": 0.1,
     "max_frequency_hz": 20_000.0,
 }

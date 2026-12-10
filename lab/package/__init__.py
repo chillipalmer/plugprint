@@ -32,6 +32,12 @@ def _dir(model_id: str) -> Path:
     return records.data_root() / "models" / model_id
 
 
+def max_input_peak(capture: dict) -> float:
+    """Largest input peak the model was trained and validated on: +6 dBFS
+    (2.0) when the target had headroom for the +6 dBFS tones, else 0 dBFS."""
+    return 2.0 if capture.get("profile", {}).get("headroom_ok") else 1.0
+
+
 def save_package(model: Model, *, capture: dict, config_extra: dict | None = None) -> dict:
     tensors = {k: np.ascontiguousarray(v, np.float64) for k, v in model.tensors().items()}
     blob = st_save(tensors)
@@ -43,7 +49,7 @@ def save_package(model: Model, *, capture: dict, config_extra: dict | None = Non
         "capture_id": capture["id"], "tensors": {k: list(v.shape) for k, v in tensors.items()},
         "weights_sha256": hashlib.sha256(blob).hexdigest(),
         "config": {**model.config(), **(config_extra or {})},
-        "runtime_limits": {"max_input_peak": 1.0, "valid_sample_rates_hz": [model.sample_rate]},
+        "runtime_limits": {"max_input_peak": max_input_peak(capture), "valid_sample_rates_hz": [model.sample_rate]},
     }
     records.validate(manifest)
     d = _dir(manifest["id"])

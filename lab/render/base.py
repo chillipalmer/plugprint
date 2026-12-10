@@ -12,6 +12,11 @@ from typing import Protocol
 import numpy as np
 
 
+class RenderError(RuntimeError):
+    """The target returned more samples than it was given: a broken host or
+    plugin, never something to cut short quietly."""
+
+
 @dataclass(frozen=True)
 class TargetRef:
     kind: str          # "benchmark" or "plugin"
@@ -61,7 +66,9 @@ def render(backend: RenderBackend, x: np.ndarray, *, sample_rate: int = 48000, b
     for start in range(0, len(src), block_size):
         block = src[start:start + block_size]
         y = np.asarray(inst.process_block(block), np.float32).reshape(-1)
-        n = min(len(y), len(block))
+        if len(y) > len(block):
+            raise RenderError(f"block at sample {start}: {len(y)} samples returned for {len(block)} given")
+        n = len(y)
         out[start:start + n] = y[:n]
         produced += n
         if n < len(block):

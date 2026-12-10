@@ -56,18 +56,30 @@ def stability(model: Model, fs: int, headroom_ok: bool, seconds: float = 60.0) -
         for start in range(0, n, fs):
             burst[start:start + fs // 10] = 2.0 * rng.uniform(-1, 1, fs // 10)
         tests["plus6_bursts"] = burst
-    out = {"non_finite": 0, "dc_drift_fs": 0.0}
+    out = {"non_finite": 0, "dc_drift_fs": 0.0, "tail_rms_fs": 0.0, "peak_fs": 0.0}
     for x in tests.values():
         # Each test is followed by 2 s of silence; any offset left in the last
-        # second of that silence is drift the model holds on to.
+        # second of that silence is drift the model holds on to, and anything
+        # else left there is ringing or oscillation.
         y = model.process(np.concatenate([x, np.zeros(2 * fs)]))
         out["non_finite"] += int(np.count_nonzero(~np.isfinite(y)))
-        out["dc_drift_fs"] = max(out["dc_drift_fs"], abs(float(np.mean(y[-fs:]))))
-    out["passed"] = out["non_finite"] == 0 and out["dc_drift_fs"] < CLONE["stability_dc_fs"]
+        y = np.where(np.isfinite(y), y, 0.0)
+        tail = y[-fs:]
+        dc = float(np.mean(tail))
+        out["dc_drift_fs"] = max(out["dc_drift_fs"], abs(dc))
+        out["tail_rms_fs"] = max(out["tail_rms_fs"], float(np.sqrt(np.mean((tail - dc) ** 2))))
+        out["peak_fs"] = max(out["peak_fs"], float(np.max(np.abs(y))) if len(y) else 0.0)
+    out["passed"] = (out["non_finite"] == 0 and out["dc_drift_fs"] < CLONE["stability_dc_fs"]
+                     and out["tail_rms_fs"] < CLONE["stability_tail_rms_fs"]
+                     and out["peak_fs"] < CLONE["stability_max_peak_fs"])
     return out
 
 
-def test_split_esr(model: Model, view: DatasetView, latency_offset: int) -> tuple[float, list]:
+def test_split_esr(model: Model, view: DatasetView, latency_offset: int,
+                  levels: list | None = None) -> tuple[float, list]:
+    """Pooled and per-segment ESR. Pass `levels` to collect each segment's
+    target RMS level in dBFS, so quiet segments can be reported apart: the
+    pooled ESR is dominated by the loud ones."""
     num = den = 0.0
     per_segment = []
     for x, y, warm in view.pairs("test"):
@@ -80,6 +92,8 @@ def test_split_esr(model: Model, view: DatasetView, latency_offset: int) -> tupl
         d = float(np.sum(a ** 2))
         num, den = num + e, den + d
         per_segment.append(e / d if d else math.inf)
+        if levels is not None:
+            levels.append(10 * math.log10(max(d / max(len(a), 1), 1e-30)))
     return (num / den if den else math.inf), per_segment
 
 
@@ -93,7 +107,8 @@ def validate(capture: Capture, manifest: dict, model: Model, *, fit_history: lis
     rows = []
 
     say("test split")
-    test_esr, per_segment = test_split_esr(model, view, model.latency)
+    levels: list[float] = []
+    test_esr, per_segment = test_split_esr(model, view, model.latency, levels)
     limit = CLONE["esr"][family]
     rows.append({"name": "esr_test", "value": test_esr, "limit": limit, "passed": test_esr <= limit,
                  "core": True, "applicable": True,
@@ -119,7 +134,8 @@ def validate(capture: Capture, manifest: dict, model: Model, *, fit_history: lis
     st = stability(model, model.sample_rate, prof.get("headroom_ok", False))
     rows.append({"name": "stability", "value": st["dc_drift_fs"], "limit": CLONE["stability_dc_fs"],
                  "passed": st["passed"], "core": True, "applicable": True,
-                 "note": f"{st['non_finite']} non-finite samples over 60 s each of silence, full-scale noise"
+                 "note": f"{st['non_finite']} non-finite samples, tail RMS {st['tail_rms_fs']:.1e}, "
+                         f"peak {st['peak_fs']:.2f} over 60 s each of silence, full-scale noise"
                          + (" and +6 dBFS bursts" if prof.get("headroom_ok") else "")})
 
     say("export and reload")
@@ -141,7 +157,9 @@ def validate(capture: Capture, manifest: dict, model: Model, *, fit_history: lis
         "code_version": records.code_version(), "target": capture.record["target"],
         "capture_id": capture.record["id"], "model_id": manifest["id"],
         "floor_db": -400.0 if math.isinf(floor) else round(floor, 3),
-        "metrics": {"test_esr": test_esr, "test_esr_per_segment": per_segment, "dev_esr_history": fit_history,
+        "metrics": {"test_esr": test_esr, "test_esr_per_segment": per_segment,
+                    "test_segment_rms_dbfs": [round(v, 2) for v in levels],
+                    "quiet_segments": quiet_segments(per_segment, levels), "dev_esr_history": fit_history,
                     "family": manifest["family"], "profile": {k: v for k, v in prof.items() if k != "evidence"}},
         "checks": [_clean(r) for r in rows],
         "verdict": verdict,
@@ -150,6 +168,18 @@ def validate(capture: Capture, manifest: dict, model: Model, *, fit_history: lis
     }
     records.write_record(report)
     return report
+
+
+def quiet_segments(per_segment: list[float], levels: list[float], below_db: float = 12.0) -> dict:
+    """Report-only summary of the test segments more than `below_db` under the
+    loudest one: their count and worst ESR. Not a pass/fail row yet."""
+    if not levels:
+        return {"count": 0, "worst_esr": None, "below_loudest_db": below_db}
+    top = max(levels)
+    quiet = [e for e, lv in zip(per_segment, levels) if lv < top - below_db]
+    worst = max(quiet) if quiet else None
+    return {"count": len(quiet), "below_loudest_db": below_db,
+            "worst_esr": None if worst is None or not math.isfinite(worst) else float(worst)}
 
 
 def decide(rows: list[dict], history: list[float], budget_exhausted: bool) -> dict:

@@ -9,6 +9,9 @@
 #   short   fading memory that fixed filters explain (filters around a curve)
 #   long    history dependence that outlasts a 100 ms guard interval
 # family selects the clone-fidelity threshold column (linear or nonlinear).
+# verdict lists the outcomes that count as a success for the gate. A
+# deterministic, time-invariant positive reference that ends unmodellable is
+# a lab failure, never a success.
 
 B01:
   name: Gain and polarity
@@ -75,13 +78,13 @@ B11:
   version: "1"
   reported_latency: 56
   truth: {latency: 56, linear: false, memory: long, deterministic: true, time_invariant: true,
-          family: nonlinear, verdict: [pass, pass_with_limits, unmodellable]}
+          family: nonlinear, verdict: [pass, pass_with_limits]}
 B12:
   name: Feed-forward compressor
   version: "1"
   reported_latency: 0
   truth: {latency: 0, linear: false, memory: long, deterministic: true, time_invariant: true,
-          family: nonlinear, verdict: [pass, pass_with_limits, unmodellable]}
+          family: nonlinear, verdict: [pass, pass_with_limits]}
 N01:
   name: Unseeded noise
   version: "1"

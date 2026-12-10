@@ -22,10 +22,12 @@ cannot change at playback.
 
 The refinement loop (`lab/fit/refine.py`) grows capacity round by round and
 scores each round on the dev split. It stops when dev ESR beats the threshold
-by a factor of four (for Wiener-Hammerstein and level-dependent curve models, when it is also below
-1e-5, because a model can meet the loose nonlinear ESR threshold while
-missing structure), when dev ESR improves by less than 10% over three
-rounds, or when the compute budget runs out.
+by a factor of four and is also below a structure target (1e-5 for
+Wiener-Hammerstein, 1e-6 for level-dependent curves, because a model can
+meet the loose nonlinear ESR threshold while missing structure), when dev
+ESR improves by less than 10% over three rounds, or when the compute budget
+runs out. A fallback family (recurrent after level-dependent curves) is only
+tried while the best model so far misses the threshold with margin.
 
 Wiener-Hammerstein starts come from the quietest measured sweep: at -48 dBFS
 the target is nearly linear, so a rational fit recovers the poles and zeros
@@ -55,16 +57,17 @@ the detector and fits a gain that depends on level only, as a compressor's
 does; its level knots can gather into a corner at a searched knee position,
 so a hard knee fits without ringing either side of it.
 
-Wiener-Hammerstein fits start from every allocation of the best linear
-approximation's poles and zeros to the pre filter, then alternate exact least
-squares for the curve and post filter with L-BFGS on the pre filter.
+Each Wiener-Hammerstein round then alternates exact least squares for the
+curve and post filter with L-BFGS on the pre filter.
 
 ## Packages
 
 A package is `model.json` plus `weights.safetensors`. Loading checks the
 manifest schema, the weight file's size and hash, every tensor's name, shape
 and dtype, and the sample rate. Nothing is deserialised as code. Packages of
-third-party captures cannot be exported without a per-file override.
+third-party captures cannot be exported without a per-file override. The
+manifest's `max_input_peak` is 2.0 (+6 dBFS) when the target had headroom
+for the +6 dBFS measurements and training material, otherwise 1.0.
 
 ## Validation and verdicts
 
@@ -72,6 +75,17 @@ third-party captures cannot be exported without a per-file override.
 target and compares them row by row against `lab/validate/thresholds.py`.
 Core rows are test-split ESR, stability, bit-exact reload and
 reproducibility. All other rows are secondary.
+
+Stability plays 60 s each of silence, full-scale noise and (when the target
+has headroom) +6 dBFS bursts, each followed by 2 s of silence. It fails on
+any non-finite sample, an output peak of +24 dBFS or more, or, in the last
+second of the silence, DC above 1e-4 of full scale or ringing (RMS with DC
+removed) above 1e-4.
+
+The report lists each test segment's ESR and RMS level, and summarises the
+segments more than 12 dB below the loudest one (count and worst ESR) so a
+pooled ESR dominated by loud material cannot hide quiet-passage errors. The
+quiet summary is reported only; it does not yet decide the verdict.
 
 | Verdict | Rule |
 | --- | --- |

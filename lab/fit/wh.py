@@ -95,6 +95,13 @@ def _second_difference(n: int) -> np.ndarray:
     return d.T @ d
 
 
+def _greville(n: int, unit) -> np.ndarray:
+    """Greville abscissae of the cubic spline basis on the unit range: where
+    each coefficient sits along the curve's input."""
+    t = dsp.knots(n, 1.0, unit)
+    return np.array([t[j + 1:j + 4].mean() for j in range(n)])
+
+
 def _solve_coefs(branches, data, spec, ridge=1e-10, smooth=1e-9, unsupported=1e-2):
     k = sum(len(b.coef) for b in branches)
     G = np.zeros((k, k))
@@ -124,10 +131,19 @@ def _solve_coefs(branches, data, spec, ridge=1e-10, smooth=1e-9, unsupported=1e-
         if len(core):
             weak[:core[0]] = True
             weak[core[-1] + 1:] = True
+        # Second differences of slope between Greville points, so a straight
+        # line costs nothing however unevenly the knots are spaced (adapted
+        # knots crowd the ends; plain coefficient differences there bent the
+        # tails over and the linear continuation beyond the range with them).
+        # Each row is scaled by its local spacing, so evenly spaced
+        # coefficients keep the plain [1, -2, 1] weights.
+        at = _greville(n, br.unit)
         for j in range(n - 2):
             w = unsupported if weak[j:j + 3].any() else smooth
+            h = 0.5 * (at[j + 2] - at[j])
+            a, b = h / (at[j + 1] - at[j]), h / (at[j + 2] - at[j + 1])
             d = np.zeros(n)
-            d[j:j + 3] = [1.0, -2.0, 1.0]
+            d[j:j + 3] = [a, -(a + b), b]
             G[i:i + n, i:i + n] += w * scale * np.outer(d, d)
         i += n
     G[np.diag_indices(k)] += ridge * scale

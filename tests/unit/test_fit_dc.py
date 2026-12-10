@@ -42,3 +42,30 @@ def test_zero_dc_fit_pins_curve_at_zero():
     assert abs(br["b"].sum()) < 1e-9
     assert abs(dsp.CubicCurve(br["coef"], br["r"], br["knots"])(np.zeros(1))[0]) < 1e-12
     assert np.max(np.abs(m.process(np.zeros(4096)))) < 1e-9
+
+
+
+
+
+def test_sparse_tails_continue_straight_with_uneven_knots():
+    """A clipper seen mostly below its knee, with knots crowded at the range
+    ends (as adapted knots can be): the curve stays near flat out to and past
+    the range edge instead of bending over where data is sparse."""
+    from lab.fit import wh
+    from lab.models import dsp
+    rng = np.random.default_rng(5)
+    fs = 48000
+    spec = dsp.OversamplerSpec(fs, 2)
+    x = 0.3 * rng.standard_normal(fs)
+    x[::997] *= 3.0                                            # a few loud samples
+    y = dsp.down(np.clip(dsp.up(x, spec), -0.5, 0.5), spec)
+    r = 1.25 * float(np.max(np.abs(dsp.up(x, spec))))
+    unit = dsp.warped_unit_knots(24)
+    unit[1:4] = [-0.995, -0.985, -0.97]
+    unit[-4:-1] = [0.97, 0.985, 0.995]
+    br = wh._Branch(np.ones(1), np.zeros(24), r, np.ones(1), unit)
+    wh._solve_coefs([br], [(x, y, np.ones(len(x)))], spec)
+    c = dsp.CubicCurve(br.coef, br.r, br.unit)
+    edge = np.linspace(0.8, 1.5, 15) * r
+    np.testing.assert_allclose(c(edge), 0.5, atol=0.08)
+    np.testing.assert_allclose(c(-edge), -0.5, atol=0.08)

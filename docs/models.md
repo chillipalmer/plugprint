@@ -35,6 +35,10 @@ three knots can gather at each of a curve's sharpest bends, so a hard
 clipper's knees are exact corners), and post filters are held
 to zero DC gain when the tone measurements show a DC blocker after the
 curve.
+Where training data is sparse, at the ends of the curve's range, the
+curve is held hard to a straight line along its input (not along the
+coefficient index, which bends wherever knots are unevenly spaced), so it
+continues straight past the range instead of bending over.
 
 After each round the loop's state and best model so far are saved under the
 data root (`checkpoints/`). A run of the same target and preset that was

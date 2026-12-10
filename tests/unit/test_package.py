@@ -77,3 +77,22 @@ def test_wiener_hammerstein_with_adapted_knots_round_trips():
     x = 0.5 * rng.standard_normal(3000)
     assert np.array_equal(m.process(x), m2.process(x))
     assert len(t) == 24 + 4
+
+
+def test_every_model_family_can_be_packaged():
+    from lab.models import FAMILIES
+    schema = json.loads((records.SCHEMA_DIR / "model_package.schema.json").read_text())
+    assert set(FAMILIES) == set(schema["properties"]["family"]["enum"])
+
+
+def test_bias_curve_round_trips():
+    from lab.models import BiasCurveModel, dsp
+    t = dsp.knots(16, 2.0)
+    g = np.array([t[j + 1:j + 4].mean() for j in range(16)])
+    m = BiasCurveModel(48000, power=1, attack_s=0.01, release_s=0.05, delay=3, r=2.0, curve=np.tanh(g),
+                       level_lo=0.0, level_hi=1.0, bias=np.linspace(0, 0.3, 6), offset=np.zeros(6),
+                       oversampling=2)
+    man = save_package(m, capture=capture())
+    _, m2 = load_package(man["id"])
+    x = 0.5 * np.random.default_rng(3).standard_normal(3000)
+    assert np.array_equal(m.process(x), m2.process(x))

@@ -39,6 +39,7 @@
         "fir",
         "wiener_hammerstein",
         "dynamic_curve",
+        "bias_curve",
         "recurrent"
       ]
     },

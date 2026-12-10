@@ -198,6 +198,58 @@ class B12Compressor(Processor):
         return x * gain
 
 
+def b13_sections(fs):
+    return [dsp.allpass1(300.0, fs), dsp.allpass2(2000.0, 0.7, fs)]
+
+
+class B13AllPass(Processor):
+    """First-order all-pass at 300 Hz then second-order all-pass at 2 kHz
+    (Q 0.7): flat magnitude, frequency-dependent delay, not minimum phase."""
+
+    def __init__(self, fs):
+        super().__init__(fs)
+        self.f = dsp.Chain(*(dsp.Filter(b, a) for b, a in b13_sections(fs)))
+
+    def process(self, x):
+        return self.f(x)
+
+
+class B14LookaheadLimiter(Processor):
+    """Peak limiter with 64 samples of lookahead, which it reports as latency.
+
+    Ceiling -6 dBFS, instant attack over the lookahead window, 50 ms
+    exponential release. The output is the input delayed by 64 samples times
+    the gain, so it never exceeds the ceiling.
+    """
+
+    lookahead = 64
+    ceiling = 0.5
+
+    def __init__(self, fs):
+        super().__init__(fs)
+        self.latency = self.lookahead
+        self.rel = math.exp(-1.0 / (0.050 * fs))
+        self.hist = np.zeros(self.lookahead)
+        self.g = 1.0
+
+    def process(self, x):
+        n = len(x)
+        buf = np.concatenate([self.hist, x])
+        a = np.abs(buf)
+        # Window peak over the delayed sample and the lookahead after it.
+        win = np.lib.stride_tricks.sliding_window_view(a, self.lookahead + 1).max(axis=1)
+        target = np.minimum(1.0, self.ceiling / np.maximum(win, 1e-12)).tolist()
+        g, rel = self.g, self.rel
+        gains = [0.0] * n
+        for i, t in enumerate(target):
+            g = t if t < g else rel * g + (1.0 - rel) * t
+            gains[i] = g
+        self.g = g
+        y = buf[:n] * np.asarray(gains)
+        self.hist = buf[n:]
+        return y
+
+
 # ---------------------------------------------------------------- negative controls
 
 
@@ -240,5 +292,6 @@ PROCESSORS = {
     "B01": B01Gain, "B02": B02Delay, "B03": B03OnePole, "B04": B04Peak, "B05": B05CascadeEq,
     "B06": B06SoftClip, "B07": B07AsymClip, "B08": B08HardClip, "B09": B09WienerHammerstein,
     "B10": B10Parallel, "B11": B11StatefulSaturator, "B12": B12Compressor,
+    "B13": B13AllPass, "B14": B14LookaheadLimiter,
     "N01": N01Noise, "N02": N02ModDelay,
 }

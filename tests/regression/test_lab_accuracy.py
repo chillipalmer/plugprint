@@ -33,8 +33,13 @@ PRESETS = [pytest.param("quick"), pytest.param("full", marks=pytest.mark.slow)]
 @pytest.mark.parametrize("preset", PRESETS)
 @pytest.mark.parametrize("ref", [r for r in ALL if truth.info(r)["latency"] is not None and truth.info(r)["deterministic"]])
 def test_latency_exact(ref, preset):
+    """Onset is exact, and delay beyond what the target reports is kept as the
+    effect's own (B02 reports nothing for its 37 samples)."""
     m, _ = measured(ref, preset)
-    assert m.latency == truth.info(ref)["latency"]
+    true = truth.info(ref)["latency"]
+    assert m.latency == true
+    assert m.effect_delay == true - int(m.reported_latency or 0)
+    assert int(m.reported_latency or 0) <= m.align <= true
 
 
 @pytest.mark.parametrize("preset", PRESETS)

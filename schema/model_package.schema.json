@@ -104,6 +104,10 @@
           }
         }
       }
+    },
+    "extra_delay_samples": {
+      "type": "integer",
+      "minimum": 0
     }
   }
 }

@@ -20,7 +20,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .base import RenderError, RenderUnsupported, TargetRef
+from .base import RenderCrash, RenderError, RenderUnsupported, TargetRef
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_HOST = REPO_ROOT / "host" / "build" / "bin" / "plugprint-host"
@@ -55,28 +55,28 @@ class Worker:
             left = deadline - time.monotonic()
             if left <= 0:
                 self.kill()
-                raise RenderError("plugin host timed out (the plugin hung)")
+                raise RenderCrash("plugin host timed out (the plugin hung)")
             ready, _, _ = select.select([self.proc.stdout], [], [], left)
             if not ready:
                 continue
             chunk = os.read(self.proc.stdout.fileno(), 1 << 20)
             if not chunk:
                 code = self.proc.wait(timeout=5)
-                raise RenderError(f"plugin host exited (code {code}): the plugin crashed")
+                raise RenderCrash(f"plugin host exited (code {code}): the plugin crashed")
             self._buf += chunk
         out, self._buf = self._buf[:n], self._buf[n:]
         return out
 
     def request(self, msg: dict, payload: bytes = b"", timeout_s: float | None = None) -> dict:
         if self.proc.poll() is not None:
-            raise RenderError("plugin host is not running")
+            raise RenderCrash("plugin host is not running")
         deadline = time.monotonic() + (timeout_s or self.timeout_s)
         try:
             self.proc.stdin.write(json.dumps(msg).encode() + b"\n" + payload)
             self.proc.stdin.flush()
         except (BrokenPipeError, OSError) as exc:
             code = self.proc.wait(timeout=5)
-            raise RenderError(f"plugin host exited (code {code}): the plugin crashed") from exc
+            raise RenderCrash(f"plugin host exited (code {code}): the plugin crashed") from exc
         reply = json.loads(self._line(deadline))
         if not reply.get("ok"):
             raise RenderError(f"plugin host: {reply.get('error', 'unknown error')}")
@@ -87,14 +87,14 @@ class Worker:
             left = deadline - time.monotonic()
             if left <= 0:
                 self.kill()
-                raise RenderError("plugin host timed out (the plugin hung)")
+                raise RenderCrash("plugin host timed out (the plugin hung)")
             ready, _, _ = select.select([self.proc.stdout], [], [], left)
             if not ready:
                 continue
             chunk = os.read(self.proc.stdout.fileno(), 1 << 20)
             if not chunk:
                 code = self.proc.wait(timeout=5)
-                raise RenderError(f"plugin host exited (code {code}): the plugin crashed")
+                raise RenderCrash(f"plugin host exited (code {code}): the plugin crashed")
             self._buf += chunk
         line, self._buf = self._buf.split(b"\n", 1)
         return line

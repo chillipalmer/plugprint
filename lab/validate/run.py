@@ -116,7 +116,8 @@ def validate(capture: Capture, manifest: dict, model: Model, *, fit_history: lis
 
     say("clone measurement")
     pkg_model = lambda: load_package(manifest["id"])[1]
-    backend = ModelBackend(pkg_model, prof["latency_samples"], capture.record["target"]["ref"],
+    backend = ModelBackend(pkg_model, manifest["latency_samples"], manifest.get("extra_delay_samples", 0),
+                           capture.record["target"]["ref"],
                            capture.record["target"]["provenance"])
     ccfg = replace(target.config, repeats=1, rate_and_block_checks=False)
     clone = measure(backend, ccfg)

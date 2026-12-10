@@ -65,8 +65,10 @@ curve and post filter with L-BFGS on the pre filter.
 A package is `model.json` plus `weights.safetensors`. Loading checks the
 manifest schema, the weight file's size and hash, every tensor's name, shape
 and dtype, and the sample rate. Nothing is deserialised as code. Packages of
-third-party captures cannot be exported without a per-file override. The
-manifest's `max_input_peak` is 2.0 (+6 dBFS) when the target had headroom
+third-party captures cannot be exported without a per-file override. The manifest
+declares `latency_samples` (what a host compensates) and
+`extra_delay_samples` (plain delay the clone adds so an effect's own delay
+survives cloning). The manifest's `max_input_peak` is 2.0 (+6 dBFS) when the target had headroom
 for the +6 dBFS measurements and training material, otherwise 1.0.
 
 ## Validation and verdicts

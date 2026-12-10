@@ -20,9 +20,15 @@ different experiment, recorded as such.
 
 1. **Integrity**: silence and a −18 dBFS pink burst; non-finite, empty or
    truncated output rejects the target.
-2. **Latency**: impulse response from a −18 dBFS exponential sweep; the
-   integer latency is the onset of the main peak (first sample within 20 dB of
-   it). The reported value is recorded but never trusted.
+2. **Latency**: impulse response from a −18 dBFS exponential sweep. Three
+   things are kept apart: the latency the target reports, the onset of the
+   main peak (first sample within 20 dB of it), and the group delay at every
+   grid frequency. Output is aligned for analysis and fitting at the reported
+   latency, or at 32 samples before the onset when the target delays more than
+   it reports (so pre-ringing stays causal), or at the onset when it reports
+   more than it delays. Delay beyond the reported latency belongs to the
+   effect: a clone keeps it as plain delay and declares only what the target
+   would, plus its own oversampling latency.
 3. **Linear profile**: sweeps at −48, −30 and −18 dBFS. Spectral division and
    keeping only the causal part of the response removes harmonic responses.
 4. **Nonlinear profile**: stepped sines over grid and ladder, each from a fresh

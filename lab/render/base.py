@@ -17,6 +17,11 @@ class RenderError(RuntimeError):
     plugin, never something to cut short quietly."""
 
 
+class RenderCrash(RenderError):
+    """The target crashed or hung part way through a render. Its state is
+    lost; a render from a fresh instance may still succeed."""
+
+
 class RenderUnsupported(RenderError):
     """The target refused a configuration (a sample rate, block size or bus
     layout) when an instance was created. Nothing was rendered."""
@@ -59,11 +64,29 @@ class RenderResult:
 
 
 def render(backend: RenderBackend, x: np.ndarray, *, sample_rate: int = 48000, block_size: int = 512,
-           tail: int = 0, instance: RenderInstance | None = None) -> RenderResult:
+           tail: int = 0, instance: RenderInstance | None = None, retries: int = 1) -> RenderResult:
     """Render x (plus `tail` samples of silence) through a fresh instance.
 
-    Pass `instance` to continue an existing instance's history instead.
+    If the target crashes or hangs, the whole render is repeated from a new
+    instance, up to `retries` times; the result's info says how many were
+    needed. Pass `instance` to continue an existing instance's history
+    instead (never retried: its history cannot be rebuilt).
     """
+    if instance is not None:
+        return _render_once(backend, x, sample_rate, block_size, tail, instance)
+    for attempt in range(retries + 1):
+        try:
+            res = _render_once(backend, x, sample_rate, block_size, tail, None)
+        except RenderCrash:
+            if attempt == retries:
+                raise
+            continue
+        res.info["retries"] = attempt
+        return res
+    raise AssertionError("unreachable")
+
+
+def _render_once(backend, x, sample_rate, block_size, tail, instance) -> RenderResult:
     inst = instance if instance is not None else backend.new_instance(sample_rate)
     src = np.concatenate([np.asarray(x, np.float32), np.zeros(tail, np.float32)])
     out = np.empty(len(src), np.float32)

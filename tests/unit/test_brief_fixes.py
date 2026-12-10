@@ -102,3 +102,35 @@ def test_refused_second_rate_skips_the_rate_check():
     m = measure(FixedRate(), MeasureConfig.preset("quick"))
     assert "refused" in m.checks["rate"]["unsupported"]
     assert behaviour_profile(m)["rate_dependent"] is False
+
+
+class _Flaky:
+    """Crashes on the first `crashes` instances, then behaves."""
+    target = TargetRef("benchmark", "test", "1", "benchmark")
+
+    def __init__(self, crashes):
+        self.crashes = crashes
+
+    def new_instance(self, sample_rate):
+        from lab.render import RenderCrash
+        owner = self
+
+        class Inst:
+            reported_latency = 0
+
+            def process_block(self, block):
+                if owner.crashes > 0:
+                    owner.crashes -= 1
+                    raise RenderCrash("plugin host exited: the plugin crashed")
+                return block
+        return Inst()
+
+
+def test_crashed_render_is_retried_once_from_a_fresh_instance():
+    from lab.render import RenderCrash
+    x = np.ones(1000, np.float32)
+    res = render(_Flaky(1), x)
+    assert res.ok and res.info["retries"] == 1 and np.array_equal(res.output, x)
+    with pytest.raises(RenderCrash):
+        render(_Flaky(2), x)
+    assert render(_Flaky(2), x, retries=2).info["retries"] == 2

@@ -64,6 +64,19 @@ def high_shelf(f0: float, gain_db: float, fs: float, slope: float = 1.0):
     return _norm(b, a)
 
 
+def allpass2(f0: float, q: float, fs: float):
+    w0 = 2 * math.pi * f0 / fs
+    alpha = math.sin(w0) / (2 * q)
+    c = math.cos(w0)
+    return _norm([1 - alpha, -2 * c, 1 + alpha], [1 + alpha, -2 * c, 1 - alpha])
+
+
+def allpass1(fc: float, fs: float):
+    k = math.tan(math.pi * fc / fs)
+    a1 = (k - 1) / (k + 1)
+    return np.array([a1, 1.0]), np.array([1.0, a1])
+
+
 # ---------------------------------------------------------------- streaming parts
 
 

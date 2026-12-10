@@ -112,8 +112,10 @@ def behaviour_profile(m: Measurement, tol: dict | None = None) -> dict:
         "rate_dependent": bool(rate_dependent),
         "block_size_dependent": bool(block_dependent),
         "repeatability_floor_db": _finite(m.floor_db),
-        "latency_samples": int(m.latency),
+        "latency_samples": int(m.align),
         "reported_latency_samples": m.reported_latency,
+        "onset_samples": int(m.latency),
+        "effect_delay_samples": int(m.effect_delay),
         "headroom_ok": bool(m.headroom_ok),
         "evidence": {k: _finite(v) for k, v in ev.items()},
     }

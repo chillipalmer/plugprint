@@ -21,8 +21,9 @@ worker binary elsewhere.
 
 ## Isolation
 
-- A plugin crash ends only its worker; the lab gets a `RenderError` that says
-  the plugin crashed, and the next instance starts a fresh worker.
+- A plugin crash ends only its worker. The render is repeated once from a
+  fresh worker (the count is kept in each experiment record as
+  `retried_renders`); a second crash raises `RenderCrash`.
 - Every request has a deadline (30 s by default); a hung plugin is killed and
   reported as timed out.
 - The plugin's own console output goes to the worker's stderr, never into the

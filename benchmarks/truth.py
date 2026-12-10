@@ -19,6 +19,7 @@ def _sections(ref: str, fs: float) -> list[tuple[np.ndarray, np.ndarray]] | None
         "B03": [dsp.one_pole_lowpass(2000.0, fs)],
         "B04": [dsp.peaking(1000.0, 9.0, 2.0, fs)],
         "B05": core.b05_sections(fs),
+        "B13": core.b13_sections(fs),
     }.get(ref)
 
 

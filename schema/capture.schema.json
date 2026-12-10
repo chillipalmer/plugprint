@@ -105,6 +105,13 @@
             "null"
           ],
           "minimum": 0
+        },
+        "alignment_samples": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
         }
       }
     },

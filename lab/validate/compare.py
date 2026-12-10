@@ -74,11 +74,16 @@ def compare(target: Measurement, clone: Measurement, profile: dict, family: str)
     rows.append(_check("phase_error_deg", worst_deg, t["phase_deg"], not fail_deg,
                        failing=summarise_range(fail_deg)))
 
-    # Informational: rows are compared after each side's latency is removed,
-    # and a clone may need a few more samples than its target.
-    extra = clone.latency - target.latency
-    rows.append(_check("latency_samples", clone.latency, target.latency, True,
-                       note=(f"clone adds {extra} samples of latency" if extra > 0 else "")))
+    # Informational: rows are compared after each side's alignment is removed.
+    rows.append(_check("alignment_samples", clone.align, target.align, True,
+                       note="shift used to line output up with input for analysis"))
+    # The delay an effect adds beyond what it reports is part of its sound
+    # and must survive cloning; a clone may only declare more latency (which
+    # a host compensates), never fold the effect's own delay into it.
+    t_delay, c_delay = target.effect_delay, clone.effect_delay
+    rows.append(_check("effect_delay_samples", c_delay, t_delay, abs(c_delay - t_delay) <= 1,
+                       note=f"onset beyond declared latency; clone declares {clone.reported_latency}, "
+                            f"target reports {target.reported_latency}"))
 
     # Harmonics, THD and DC from the stepped sines.
     h_db = h_deg = thd = dc = 0.0

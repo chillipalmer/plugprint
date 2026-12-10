@@ -38,13 +38,28 @@ def max_input_peak(capture: dict) -> float:
     return 2.0 if capture.get("profile", {}).get("headroom_ok") else 1.0
 
 
+def clone_latency(model: Model, profile: dict) -> tuple[int, int]:
+    """(declared latency, extra output delay) for a clone, so that after a host
+    compensates the declared latency the clone lines up with its target
+    exactly as the target lines up after compensating its own report.
+
+    The model was fitted on output shifted by the alignment and adds its own
+    latency on top; any part of the target's delay it does not cover is added
+    as plain delay, never declared, so delay that belongs to the effect stays
+    in the effect."""
+    reported = int(profile.get("reported_latency_samples") or 0)
+    k = reported - int(profile["latency_samples"]) + int(model.latency)
+    return max(k, 0), max(-k, 0)
+
+
 def save_package(model: Model, *, capture: dict, config_extra: dict | None = None) -> dict:
     tensors = {k: np.ascontiguousarray(v, np.float64) for k, v in model.tensors().items()}
     blob = st_save(tensors)
     manifest = {
         "schema": "plugprint.model_package/1", "id": records.new_id("mdl"), "created_utc": records.utc_now(),
         "code_version": records.code_version(), "family": model.family, "sample_rate_hz": model.sample_rate,
-        "latency_samples": int(max(model.latency, capture["profile"]["latency_samples"])),
+        "latency_samples": clone_latency(model, capture["profile"])[0],
+        "extra_delay_samples": clone_latency(model, capture["profile"])[1],
         "oversampling": int(model.oversampling), "provenance": capture["target"]["provenance"],
         "capture_id": capture["id"], "tensors": {k: list(v.shape) for k, v in tensors.items()},
         "weights_sha256": hashlib.sha256(blob).hexdigest(),

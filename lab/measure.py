@@ -57,9 +57,30 @@ class MeasureConfig:
         raise ValueError(f"unknown preset {name!r}")
 
 
+# Samples of the response kept ahead of the alignment point when the target
+# delays its output beyond what it reports, so pre-ringing stays causal.
+ALIGN_GUARD = 32
+
+
+def alignment(onset: int, reported: int | None) -> int:
+    """The shift that aligns the target's output with its input for analysis
+    and fitting. Only reported latency is meant to be compensated, so the
+    shift never goes past it by more than ALIGN_GUARD; delay beyond that stays
+    part of the effect. A target that reports more than it delays is aligned
+    at its onset."""
+    rep = int(reported or 0)
+    return max(0, min(int(onset), max(rep, int(onset) - ALIGN_GUARD)))
+
+
 @dataclass
 class Measurement:
-    """Everything one measurement run produced, ready for taxonomy and validation."""
+    """Everything one measurement run produced, ready for taxonomy and validation.
+
+    `latency` is the onset of the impulse response, used to window every
+    analysis; `reported_latency` is what the target declares; `alignment`
+    (see the function of that name) is the shift used for the training data
+    and the clone.
+    """
     target: dict
     config: MeasureConfig
     latency: int
@@ -74,6 +95,17 @@ class Measurement:
     checks: dict = field(default_factory=dict)        # rate, block, time invariance, history
     headroom_ok: bool = False
     experiments: list = field(default_factory=list)
+    alignment: int | None = None
+
+    @property
+    def align(self) -> int:
+        return self.latency if self.alignment is None else int(self.alignment)
+
+    @property
+    def effect_delay(self) -> int:
+        """Delay the effect adds beyond its reported latency (negative when it
+        reports more than it delays)."""
+        return int(self.latency) - int(self.reported_latency or 0)
 
 
 # ---------------------------------------------------------------- stimulus plan
@@ -103,7 +135,7 @@ class Runner:
         self.store_audio = store_audio
         self.log: list[dict] = []
         self.reported_latency = None
-        self.integrity = {"non_finite_samples": 0, "truncated": False, "peak": 0.0}
+        self.integrity = {"non_finite_samples": 0, "truncated": False, "peak": 0.0, "retries": 0}
 
     def run(self, sig: Signal, *, tail: int = 0, fs: int | None = None, block: int | None = None,
             purpose: str = "measure") -> np.ndarray:
@@ -112,6 +144,7 @@ class Runner:
         self.reported_latency = res.reported_latency
         self.integrity["non_finite_samples"] += res.non_finite
         self.integrity["truncated"] |= res.truncated
+        self.integrity["retries"] += int(res.info.get("retries", 0))
         self.integrity["peak"] = max(self.integrity["peak"], float(np.max(np.abs(res.output), initial=0.0)))
         if self.store_audio:
             in_sha = records.put_audio(sig.samples, fs)
@@ -123,7 +156,7 @@ class Runner:
                          "signal": sig.record(in_sha, out_sha), "input": sig.samples, "output": res.output})
         return res.output.astype(np.float64)
 
-    def experiment_records(self, target: dict, latency: int) -> list[dict]:
+    def experiment_records(self, target: dict, latency: int, align: int | None = None) -> list[dict]:
         groups: dict[tuple, list] = {}
         for entry in self.log:
             groups.setdefault((entry["purpose"], entry["fs"], entry["block"]), []).append(entry["signal"])
@@ -135,13 +168,14 @@ class Runner:
                 "target": target, "purpose": purpose,
                 "render": {"sample_rate_hz": fs, "block_size": block, "mode": "offline", "channels_in": 1,
                            "channels_out": 1, "reported_latency_samples": self.reported_latency,
-                           "measured_latency_samples": latency},
+                           "measured_latency_samples": latency, "alignment_samples": align},
                 "state": {"initial": "fresh", "reset_procedure": "new_instance",
                           "warmup_seconds": self.cfg.warmup_s, "preconditioning_signal": None},
                 "signals": sigs,
                 "integrity": {"non_finite_samples": self.integrity["non_finite_samples"],
                               "peak_output_dbfs": round(A.db(self.integrity["peak"]).item(), 3),
-                              "truncated": bool(self.integrity["truncated"]), "repeat_null_db": None},
+                              "truncated": bool(self.integrity["truncated"]), "repeat_null_db": None,
+                              "retried_renders": int(self.integrity["retries"])},
             }
             out.append(rec)
         return out
@@ -212,7 +246,9 @@ def measure(backend: RenderBackend, cfg: MeasureConfig | None = None, *, store_a
     latency = A.estimate_latency(h_ref)
 
     m = Measurement(target=backend.target.as_record(), config=cfg, latency=latency,
-                    reported_latency=runner.reported_latency, floor_db=-math.inf, integrity=integrity)
+                    reported_latency=runner.reported_latency, floor_db=-math.inf, integrity=integrity,
+                    alignment=alignment(latency, runner.reported_latency))
+    m.checks["latency"] = latency_split(h_ref, cfg, latency, runner.reported_latency, m.align)
 
     say("linear profile")
     for level in cfg.sweep_levels:
@@ -302,7 +338,7 @@ def measure(backend: RenderBackend, cfg: MeasureConfig | None = None, *, store_a
                                 "unsupported": f"{cfg.alt_sample_rate} Hz refused: {exc}"}
         m.checks["block"] = block_check(runner, m, cfg)
 
-    m.experiments = runner.experiment_records(m.target, latency)
+    m.experiments = runner.experiment_records(m.target, latency, m.align)
     for rec in m.experiments:
         rec["integrity"]["repeat_null_db"] = None if math.isinf(m.floor_db) else round(m.floor_db, 2)
     return m
@@ -337,6 +373,18 @@ def history_check(y_quiet: np.ndarray, y_loud: np.ndarray, fs: int, start: int, 
     settle = (above[-1] + 1) * frame / fs if len(above) else 0.0
     return {"after_guard_db": float(A.db(diff_guard)), "settle_s": float(settle),
             "probe_s": probe / fs, "frame_db": frame_db.astype(np.float32)}
+
+
+def latency_split(h: np.ndarray, cfg: MeasureConfig, onset: int, reported: int | None, align: int) -> dict:
+    """Host-reported latency, impulse onset, the alignment used, and group
+    delay per frequency (samples, from the -18 dBFS sweep), kept apart."""
+    grid = np.array(cfg.freqs, float)
+    df = 0.5  # Hz; a local slope, so no phase unwrapping across the grid
+    ratio = A.response(h, grid + df, cfg.sample_rate, onset) / A.response(h, grid - df, cfg.sample_rate, onset)
+    gd = onset - np.angle(ratio) / (2 * math.pi * 2 * df) * cfg.sample_rate
+    return {"reported_samples": reported, "onset_samples": int(onset), "alignment_samples": int(align),
+            "effect_delay_samples": int(onset) - int(reported or 0),
+            "group_delay_samples": {f"{f:g}": round(float(d), 3) for f, d in zip(grid, gd)}}
 
 
 def rate_check(runner: Runner, m: Measurement, cfg: MeasureConfig) -> dict:
@@ -392,7 +440,7 @@ def to_arrays(m: Measurement) -> dict[str, np.ndarray]:
         out[f"dyn_gain|{name}"] = d["gain_db"]
     out["history_frames"] = m.checks["history"]["frame_db"]
     meta = {
-        "target": m.target, "latency": m.latency, "reported_latency": m.reported_latency,
+        "target": m.target, "latency": m.latency, "reported_latency": m.reported_latency, "alignment": m.alignment,
         "floor_db": None if math.isinf(m.floor_db) else m.floor_db, "integrity": m.integrity,
         "headroom_ok": m.headroom_ok, "imd": {f"{k[0]}|{k[1]}": v for k, v in m.imd.items()},
         "dynamics": {k: {"up": v["up"], "down": v["down"]} for k, v in m.dynamics.items()},
@@ -411,7 +459,7 @@ def from_arrays(arrays: dict[str, np.ndarray]) -> Measurement:
     m = Measurement(target=meta["target"], config=cfg, latency=meta["latency"],
                     reported_latency=meta["reported_latency"],
                     floor_db=-math.inf if meta["floor_db"] is None else meta["floor_db"],
-                    integrity=meta["integrity"], headroom_ok=meta["headroom_ok"])
+                    integrity=meta["integrity"], headroom_ok=meta["headroom_ok"], alignment=meta.get("alignment"))
     for key, arr in arrays.items():
         kind, _, rest = key.partition("|")
         if kind == "sweep_ir":

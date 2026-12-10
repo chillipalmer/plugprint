@@ -22,7 +22,7 @@ def run_capture(backend: RenderBackend, measure_cfg: MeasureConfig, dataset_cfg:
     profile = behaviour_profile(m)
     if m.headroom_ok and dataset_cfg.max_peak_dbfs < 6.0:
         dataset_cfg = replace(dataset_cfg, max_peak_dbfs=6.0)
-    data = render_dataset(backend, dataset_cfg, m.latency, progress=progress)
+    data = render_dataset(backend, dataset_cfg, m.align, progress=progress)
 
     exp_ids = []
     for rec in m.experiments:
@@ -35,7 +35,8 @@ def run_capture(backend: RenderBackend, measure_cfg: MeasureConfig, dataset_cfg:
             "target": m.target, "purpose": f"dataset_{group['split']}",
             "render": {"sample_rate_hz": dataset_cfg.sample_rate, "block_size": dataset_cfg.block_size,
                        "mode": "offline", "channels_in": 1, "channels_out": 1,
-                       "reported_latency_samples": m.reported_latency, "measured_latency_samples": m.latency},
+                       "reported_latency_samples": m.reported_latency, "measured_latency_samples": m.latency,
+                       "alignment_samples": m.align},
             "state": {"initial": "warmed", "reset_procedure": "new_instance", "warmup_seconds": dataset_cfg.warmup_s,
                       "preconditioning_signal": "pink_noise_-18"},
             "signals": group["signals"],
@@ -51,7 +52,7 @@ def run_capture(backend: RenderBackend, measure_cfg: MeasureConfig, dataset_cfg:
         "code_version": records.code_version(), "target": m.target,
         "render": {"sample_rate_hz": measure_cfg.sample_rate, "block_size": measure_cfg.block_size, "mode": "offline",
                    "channels_in": 1, "channels_out": 1, "reported_latency_samples": m.reported_latency,
-                   "measured_latency_samples": m.latency},
+                   "measured_latency_samples": m.latency, "alignment_samples": m.align},
         "experiments": exp_ids,
         "profile": profile,
         "splits": data["splits"],

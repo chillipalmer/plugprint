@@ -10,11 +10,11 @@ from ..render.base import TargetRef
 
 
 class _Instance:
-    def __init__(self, model: Model, pad: int):
+    def __init__(self, model: Model, declared: int, delay: int):
         self.model = model
         model.reset()
-        self.reported_latency = model.latency + pad
-        self.hist = np.zeros(pad)
+        self.reported_latency = declared
+        self.hist = np.zeros(delay)
 
     def process_block(self, block):
         y = self.model.process_block(np.asarray(block, np.float32).astype(np.float64))
@@ -26,17 +26,20 @@ class _Instance:
 
 
 class ModelBackend:
-    """Fresh model instance per render; padded to the target's latency when the
-    model's own latency is shorter, so the clone is a drop-in replacement."""
+    """Fresh model instance per render, presented as a plugin would be: it
+    declares `declared` samples of latency and delays its output by `delay`
+    extra samples (see lab.package.clone_latency), so the clone is a drop-in
+    replacement for its target."""
 
-    def __init__(self, factory: Callable[[], Model], target_latency: int, ref: str, provenance: str):
+    def __init__(self, factory: Callable[[], Model], declared: int, delay: int, ref: str, provenance: str):
         self.factory = factory
         probe = factory()
         self.sample_rate = probe.sample_rate
-        self.pad = max(0, int(target_latency) - probe.latency)
+        self.declared = int(declared)
+        self.delay = int(delay)
         self.target = TargetRef("model", ref, "1", provenance)
 
     def new_instance(self, sample_rate: int):
         if sample_rate != self.sample_rate:
             raise ValueError(f"model is valid at {self.sample_rate} Hz only")
-        return _Instance(self.factory(), self.pad)
+        return _Instance(self.factory(), self.declared, self.delay)

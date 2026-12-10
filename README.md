@@ -6,8 +6,9 @@ fits a model, and validates that model against fixed numeric thresholds on
 held-out material. Every model ships with a report that states what was tested,
 where the model falls short, and a verdict, which can be "unmodellable".
 
-The current milestone (M1a) is a Python lab proven against original benchmark
-processors whose behaviour is known exactly. Native plugin hosting comes next.
+The Python lab is proven against original benchmark processors whose
+behaviour is known exactly (M1a). Real plugins are reached through an
+isolated native host (M1b, see docs/host.md).
 
 ## Setup
 
@@ -34,9 +35,10 @@ plugprint report <report-id>
 plugprint export <model-id> <directory>
 ```
 
-Each run ends in one of four verdicts: pass, pass with limits, fail
-(modellable, not yet achieved) or unmodellable, with the failing property
-and the evidence.
+Each run ends in a verdict: pass, pass with limits, partially modelled, fail
+(still improving), budget exhausted, inconclusive (the model families tried
+stopped improving) or unmodellable (the behaviour rules out a fixed-setting
+model), with the reasons and the evidence. See docs/models.md.
 
 ## Layout
 

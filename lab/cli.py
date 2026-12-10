@@ -107,7 +107,8 @@ def main(argv: list[str] | None = None) -> int:
         man, model = load_package(args.model)
         fit = man["config"].get("fit", {})
         rep = validate(cap, man, model, fit_history=fit.get("dev_esr_history", []),
-                       budget_exhausted=fit.get("budget_exhausted", True), progress=say)
+                       budget_exhausted=fit.get("budget_exhausted", True), stalled=fit.get("stalled", False),
+                       progress=say)
         print_report(rep)
     elif args.cmd == "run":
         from .pipeline import run

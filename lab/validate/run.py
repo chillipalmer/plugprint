@@ -98,7 +98,7 @@ def test_split_esr(model: Model, view: DatasetView, latency_offset: int,
 
 
 def validate(capture: Capture, manifest: dict, model: Model, *, fit_history: list[float],
-             budget_exhausted: bool, progress=None) -> dict:
+             budget_exhausted: bool, stalled: bool = False, progress=None) -> dict:
     say = progress or (lambda m: None)
     prof = capture.record["profile"]
     family = "linear" if prof["linear"] else "nonlinear"
@@ -152,7 +152,7 @@ def validate(capture: Capture, manifest: dict, model: Model, *, fit_history: lis
     rows.append({"name": "reproducibility_db", "value": round(delta, 6), "limit": CLONE["reproducibility_db"],
                  "passed": delta <= CLONE["reproducibility_db"], "core": True, "applicable": True})
 
-    verdict = decide(rows, fit_history, budget_exhausted)
+    verdict = decide(rows, fit_history, budget_exhausted, stalled, list(zip(per_segment, levels)))
     report = {
         "schema": "plugprint.report/1", "id": records.new_id("rep"), "created_utc": records.utc_now(),
         "code_version": records.code_version(), "target": capture.record["target"],
@@ -183,30 +183,55 @@ def quiet_segments(per_segment: list[float], levels: list[float], below_db: floa
             "worst_esr": None if worst is None or not math.isfinite(worst) else float(worst)}
 
 
-def decide(rows: list[dict], history: list[float], budget_exhausted: bool) -> dict:
+def decide(rows: list[dict], history: list[float], budget_exhausted: bool, stalled: bool = False,
+           segments: list[tuple[float, float]] | None = None) -> dict:
+    """The verdict from the check rows and how fitting ended.
+
+    pass / pass_with_limits: every core row passes (secondary misses listed).
+    partially_modelled: only the test ESR fails among the core rows, and some
+        test segments meet the ESR limit while others do not.
+    budget_exhausted: a core row fails and the compute budget ran out.
+    inconclusive: a core row fails and every model family tried stopped
+        improving; better families may exist, so nothing is ruled out.
+    fail: a core row fails while fitting was still improving or had budget.
+    (unmodellable is reserved for profile verdicts: see profile_verdict.)
+    `segments` is (ESR, RMS level dBFS) per test segment.
+    """
     applicable = [r for r in rows if r["applicable"]]
     core_fail = [r for r in applicable if r["core"] and not r["passed"]]
     secondary_fail = [r for r in applicable if not r["core"] and not r["passed"]]
     limitations = [r["note"] for r in applicable if "limitation" in r.get("note", "")]
+    base = {"failing_property": None, "suggested_mode": None}
     if not core_fail and not secondary_fail:
-        return {"outcome": "pass", "reasons": ["every applicable threshold met"], "limitations": limitations,
-                "failing_property": None, "suggested_mode": None}
+        return {"outcome": "pass", "reasons": ["every applicable threshold met"], "limitations": limitations, **base}
     if not core_fail:
         reasons = [f"{r['name']} {r['value']} exceeds {r['limit']}"
                    + (f" ({r['failing']})" if r.get("failing") else "") for r in secondary_fail]
-        return {"outcome": "pass_with_limits", "reasons": reasons, "limitations": limitations + reasons,
-                "failing_property": None, "suggested_mode": None}
+        return {"outcome": "pass_with_limits", "reasons": reasons, "limitations": limitations + reasons, **base}
     reasons = [f"{r['name']} {r['value']} misses {r['limit']}" for r in core_fail]
-    improving = _still_improving(history)
-    if improving or not budget_exhausted:
-        return {"outcome": "fail", "reasons": reasons + ["dev ESR is still improving by more than 10% per round"
-                                                         if improving else "compute budget not yet used"],
-                "limitations": limitations, "failing_property": None, "suggested_mode": None}
-    return {"outcome": "unmodellable", "failing_property": "thresholds_missed_after_budget",
-            "reasons": reasons + [f"dev ESR improved by less than {VERDICT['stall_improvement']:.0%} over the last "
-                                  f"{VERDICT['stall_rounds']} refinement rounds within the compute budget"],
-            "evidence": {"dev_esr_history": history}, "limitations": limitations,
-            "suggested_mode": "a richer model family or parametric capture"}
+    how = ("the compute budget ran out" if budget_exhausted else
+           "every model family tried stopped improving" if stalled else
+           "dev ESR is still improving by more than 10% per round" if _still_improving(history) else
+           "compute budget not yet used")
+    esr_row = next((r for r in core_fail if r["name"] == "esr_test"), None)
+    if esr_row is not None and len(core_fail) == 1 and segments:
+        good = [lv for e, lv in segments if e <= esr_row["limit"]]
+        bad = [lv for e, lv in segments if e > esr_row["limit"]]
+        if good and bad:
+            part = (f"{len(good)} of {len(segments)} test segments meet the ESR limit "
+                    f"(levels {min(good):.0f} to {max(good):.0f} dBFS); the others are at "
+                    f"{min(bad):.0f} to {max(bad):.0f} dBFS")
+            return {"outcome": "partially_modelled", "reasons": reasons + [part, how],
+                    "limitations": limitations + [part], **base}
+    if budget_exhausted:
+        return {"outcome": "budget_exhausted", "reasons": reasons + [how], "limitations": limitations,
+                "evidence": {"dev_esr_history": history}, "failing_property": None,
+                "suggested_mode": "a larger compute budget"}
+    if stalled:
+        return {"outcome": "inconclusive", "reasons": reasons + [how], "limitations": limitations,
+                "evidence": {"dev_esr_history": history}, "failing_property": None,
+                "suggested_mode": "a richer model family or targeted experiments"}
+    return {"outcome": "fail", "reasons": reasons + [how], "limitations": limitations, **base}
 
 
 def _still_improving(history: list[float]) -> bool:

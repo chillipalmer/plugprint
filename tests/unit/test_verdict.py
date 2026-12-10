@@ -15,11 +15,22 @@ def test_pass_and_pass_with_limits():
     assert v["outcome"] == "pass_with_limits" and "thd_db" in v["reasons"][0]
 
 
-def test_fail_while_improving_and_unmodellable_when_stalled():
+def test_failed_core_rows_say_how_fitting_ended():
     rows = [row("esr_test", False, True)]
-    assert decide(rows, [0.1, 0.05], True)["outcome"] == "fail"
-    v = decide(rows, [0.1, 0.099, 0.098, 0.098], True)
-    assert v["outcome"] == "unmodellable" and v["failing_property"]
+    assert decide(rows, [0.1, 0.05], False)["outcome"] == "fail"
+    assert decide(rows, [0.1, 0.05], True)["outcome"] == "budget_exhausted"
+    v = decide(rows, [0.1, 0.099, 0.098, 0.098], False, stalled=True)
+    assert v["outcome"] == "inconclusive" and "stopped improving" in v["reasons"][-1]
+
+
+def test_partially_modelled_when_only_some_segments_miss():
+    esr = {**row("esr_test", False, True), "limit": 1e-2}
+    segs = [(1e-4, -30.0), (2e-3, -18.0), (0.2, -3.0)]
+    v = decide([esr, row("stability", True, True)], [0.1, 0.1, 0.1, 0.1], False, stalled=True, segments=segs)
+    assert v["outcome"] == "partially_modelled" and "2 of 3" in v["reasons"][1]
+    # Every segment failing, or another core row failing, is not partial.
+    assert decide([esr], [0.1], True, segments=[(0.2, -3.0), (0.3, -6.0)])["outcome"] == "budget_exhausted"
+    assert decide([esr, row("stability", False, True)], [0.1], True, segments=segs)["outcome"] == "budget_exhausted"
 
 
 def test_profile_verdicts_name_the_property():

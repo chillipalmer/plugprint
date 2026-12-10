@@ -36,9 +36,10 @@ def fit_and_validate(capture: Capture, budget_s: float = 7200.0, quick: bool = F
     manifest = save_package(fit.model, capture=capture.record,
                             config_extra={"fit": {"dev_esr_history": fit.history, "stop_reason": fit.stop_reason,
                                                   "budget_exhausted": fit.budget_exhausted,
+                                                  "stalled": fit.stalled,
                                                   "seconds": round(fit.seconds, 1)}})
     report = validate(capture, manifest, fit.model, fit_history=fit.history,
-                      budget_exhausted=fit.budget_exhausted, progress=progress)
+                      budget_exhausted=fit.budget_exhausted, stalled=fit.stalled, progress=progress)
     checkpoint.clear(f"fit_{capture.record['id']}")
     return report
 

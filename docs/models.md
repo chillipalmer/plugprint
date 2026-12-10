@@ -93,8 +93,25 @@ quiet summary is reported only; it does not yet decide the verdict.
 | --- | --- |
 | pass | every applicable row passes |
 | pass with limits | core rows pass; the failing secondary rows are listed with their range |
-| fail | a core row fails and dev ESR is still improving, or budget remains |
-| unmodellable | the profile rules out snapshot mode (stochastic, time-varying, memory over 2 s, block-size dependent), or a core row fails after the budget with dev ESR stalled |
+| partially modelled | only the test ESR fails among the core rows, and some test segments meet the ESR limit while others do not; the passing and failing level ranges are listed |
+| fail | a core row fails while dev ESR is still improving or budget remains |
+| budget exhausted | a core row fails and the compute budget ran out |
+| inconclusive | a core row fails and every model family tried stopped improving (dev ESR better by under 10% over three rounds, or every round used); a richer family may still succeed |
+| unmodellable | the profile rules out snapshot mode: stochastic, time-varying, memory over 2 s, or block-size dependent |
+
+The compute budget is a hard limit. No round starts with less than a minute
+left or when the last round's duration would overrun it, and each round gets
+at most 80% of what is left: Wiener-Hammerstein and recurrent fits stop
+their iterations, and level-dependent fits stop their detector polishes and
+keep the best point so far. When a family stalls and the schedule holds
+another family, the next family is tried before the run stops.
+
+## Gate
+
+`python3 tools/gate.py` runs every benchmark at the full preset and checks
+each verdict against `benchmarks/registry.yaml`. It is resumable: finished
+benchmarks are kept in a summary under the data root, and a benchmark
+stopped part way resumes from its capture and fit checkpoints.
 
 ## Aliasing rule
 

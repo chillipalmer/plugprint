@@ -57,3 +57,25 @@ def test_gain_only_fit_finds_a_hard_knee():
     m = fit_dynamic([(x, y, 0)], fs, cfg, start=start)
     p = m.process(x)
     assert np.sum((p - y)[fs:] ** 2) / np.sum(y[fs:] ** 2) < 1e-8
+
+
+def test_full_fit_stops_polishing_at_its_time_limit():
+    """With no time left the detector polishes stop at once; the fit still
+    returns a usable model from the grid search."""
+    import time
+    from lab.fit.dynamic import DynConfig, fit_dynamic
+    from lab.models.dynamic import level_db, smoothing
+    fs = 8000
+    rng = np.random.default_rng(4)
+    steps = np.repeat(10 ** (rng.uniform(-40, 0, 24) / 20), fs // 4)
+    x = steps * np.sin(2 * np.pi * 137.0 * np.arange(len(steps)) / fs)
+    env, _ = detector(x, 2, smoothing(0.005, fs), smoothing(0.12, fs))
+    y = x * 10 ** (-0.75 * np.maximum(level_db(env, 2) + 20.0, 0.0) / 20)
+    cfg = DynConfig(input_coefs=8, level_coefs=12, fit_seconds=4, search_seconds=2, chunk_s=1.0,
+                    context_s=0.5, oversampling=1, gain_only=True, time_limit_s=0.0)
+    said = []
+    t0 = time.monotonic()
+    m = fit_dynamic([(x, y, 0)], fs, cfg, progress=said.append)
+    assert any("stopped at the time limit" in s for s in said)
+    assert np.all(np.isfinite(m.process(x)))
+    assert time.monotonic() - t0 < 120

@@ -30,6 +30,8 @@ STRUCTURE_ESR = 1e-5
 # Level-dependent curve rounds after the first reuse its detector and cost
 # minutes, and a dev ESR near 1e-5 still leaves loud harmonics a few dB out.
 DYNAMIC_STRUCTURE_ESR = 1e-6
+# A round is not started with less than this much budget left.
+MIN_ROUND_S = 60.0
 
 
 @dataclass
@@ -38,6 +40,8 @@ class FitResult:
     family: str
     history: list[float] = field(default_factory=list)
     budget_exhausted: bool = False
+    #: every family in the schedule stopped improving before the threshold
+    stalled: bool = False
     stop_reason: str = ""
     seconds: float = 0.0
 
@@ -148,6 +152,7 @@ def refine(capture: Capture, budget_s: float = 7200.0, quick: bool = False, prog
     if state:
         from ..package import load_package
         best = (state["best_score"], load_package(state["best_model"])[1])
+        result.stalled = bool(state.get("stalled", False))
         history, round_times, done = state["history"], state["round_times"], state["done"]
         t0 -= state["elapsed"]
         say(f"resuming after round {done} (best dev ESR {best[0]:.3e})")
@@ -158,13 +163,19 @@ def refine(capture: Capture, budget_s: float = 7200.0, quick: bool = False, prog
         checkpoint.save(key, {"best_score": best[0], "best_model": manifest["id"], "history": history,
                               "round_times": round_times, "done": i, "elapsed": time.monotonic() - t0,
                               "finished": finished, "stop_reason": result.stop_reason,
-                              "budget_exhausted": result.budget_exhausted})
+                              "budget_exhausted": result.budget_exhausted, "stalled": result.stalled,
+                              "skip_family": skip_family, "stall_from": stall_from})
 
+    skip_family = state.get("skip_family") if state else None
+    stall_from = int(state.get("stall_from", 0)) if state else 0
     for i, (family, cfg) in enumerate(rounds, 1):
         if state and state.get("finished"):
             result.stop_reason, result.budget_exhausted = state["stop_reason"], state["budget_exhausted"]
+            result.stalled = bool(state.get("stalled", False))
             break
         if i <= done:
+            continue
+        if family == skip_family:
             continue
         if best is not None and family != best[1].family and best[0] <= MARGIN * target:
             # A fallback family is only worth its cost when the current one
@@ -176,7 +187,8 @@ def refine(capture: Capture, budget_s: float = 7200.0, quick: bool = False, prog
             # A parallel structure already fits better; fewer branches cannot.
             continue
         elapsed = time.monotonic() - t0
-        if round_times and elapsed + round_times[-1] > budget_s:
+        left = budget_s - elapsed
+        if best is not None and ((round_times and elapsed + round_times[-1] > budget_s) or left < MIN_ROUND_S):
             # The next round would likely overrun the compute budget.
             result.stop_reason = "compute budget used"
             result.budget_exhausted = best[0] > target
@@ -187,16 +199,15 @@ def refine(capture: Capture, budget_s: float = 7200.0, quick: bool = False, prog
         if family == "fir":
             model = fit_fir(train, cfg["taps"], fs)
         elif family == "recurrent":
-            left = budget_s - (time.monotonic() - t0)
             prev = best[1] if best and best[1].family == "recurrent" and best[1].hidden == cfg.hidden else None
-            model = rec.fit_recurrent(train, fs, replace(cfg, time_limit_s=max(60.0, left * 0.8)),
+            model = rec.fit_recurrent(train, fs, replace(cfg, time_limit_s=max(1.0, left * 0.8)),
                                       init=prev, progress=say)
         elif family == "dynamic_curve":
             prev = best[1] if best and best[1].family == "dynamic_curve" else None
-            model = fit_dynamic(train, fs, cfg, progress=say, start=prev)
+            model = fit_dynamic(train, fs, replace(cfg, time_limit_s=max(1.0, left * 0.8)), progress=say,
+                                start=prev)
         else:
-            left = budget_s - (time.monotonic() - t0)
-            model = fit_wh(train, fs, replace(cfg, time_limit_s=max(60.0, left * 0.8)), progress=say,
+            model = fit_wh(train, fs, replace(cfg, time_limit_s=max(1.0, left * 0.8)), progress=say,
                            linear_ir=quiet_ir(capture.measurement))
         if model.latency != _latency(family, cfg, fs):
             dev = split_pairs(model.latency)[1]      # the fit chose another rate
@@ -214,11 +225,19 @@ def refine(capture: Capture, budget_s: float = 7200.0, quick: bool = False, prog
         if best[0] <= goal:
             result.stop_reason = "dev ESR meets the threshold with margin"
             break
-        if len(history) > VERDICT["stall_rounds"]:
-            old = history[-1 - VERDICT["stall_rounds"]]
-            if (old - history[-1]) / old < VERDICT["stall_improvement"]:
+        window = history[stall_from:]
+        if len(window) > VERDICT["stall_rounds"]:
+            old = window[-1 - VERDICT["stall_rounds"]]
+            if (old - window[-1]) / old < VERDICT["stall_improvement"]:
+                if any(f != family for f, _ in rounds[i:]):
+                    # Another family is scheduled: try it before giving up,
+                    # and judge its progress on its own rounds.
+                    say(f"{family} stalled; trying the next family")
+                    skip_family = family
+                    stall_from = len(history) - 1
+                    continue
                 result.stop_reason = "dev ESR stalled"
-                result.budget_exhausted = True
+                result.stalled = True
                 break
         if time.monotonic() - t0 > budget_s:
             result.stop_reason = "compute budget used"
@@ -226,7 +245,9 @@ def refine(capture: Capture, budget_s: float = 7200.0, quick: bool = False, prog
             break
     else:
         result.stop_reason = result.stop_reason or "all refinement rounds used"
-        result.budget_exhausted = best[0] > target
+        # Every scheduled round ran and the threshold is still missed: the
+        # families tried do not get there (as a stall), not a time limit.
+        result.stalled = best[0] > target
     if resume and not (state and state.get("finished")):
         keep(len(rounds), finished=True)
     result.model = best[1]

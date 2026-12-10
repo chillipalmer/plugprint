@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import itertools
+import time
 from dataclasses import dataclass
 
 import numpy as np
@@ -51,6 +52,13 @@ class DynConfig:
     symmetric: bool = False
     #: the shape does not depend on the input: F = u * g(L), as a compressor's
     gain_only: bool = False
+    #: wall-clock limit: past it the detector polishes stop early and keep
+    #: the best point so far; the final surface solve always runs
+    time_limit_s: float = float("inf")
+
+
+class _OutOfTime(Exception):
+    pass
 
 
 def _shape(cfg: "DynConfig") -> str:
@@ -301,6 +309,20 @@ def fit_dynamic(train_pairs, sample_rate: int, cfg: DynConfig, progress=None,
     surface (used when a later round only adds surface resolution)."""
     say = progress or (lambda m: None)
     fs = sample_rate
+    deadline = time.monotonic() + cfg.time_limit_s
+
+    def timed(fn, best_box):
+        """Wrap an objective so it stops a polish once the deadline passes,
+        remembering the best point it saw."""
+        def f(v):
+            if time.monotonic() > deadline:
+                raise _OutOfTime
+            val = fn(v)
+            if val < best_box[0]:
+                best_box[0], best_box[1] = val, np.array(v, float)
+            return val
+        return f
+
     spec = dsp.OversamplerSpec(fs, cfg.oversampling) if cfg.oversampling > 1 else None
     context = int(cfg.context_s * fs) + (4 * spec.latency if spec else 0)
     search = chunks(train_pairs, cfg.search_seconds, cfg.chunk_s, context, fs, cfg.seed, rank="rms")
@@ -344,11 +366,16 @@ def fit_dynamic(train_pairs, sample_rate: int, cfg: DynConfig, progress=None,
     polished = []
     for sc in starts:
         pw = sc[1]
-        res = optimize.minimize(
-            lambda v: _base_rate_score(base, pw, float(np.exp(v[0])), float(np.exp(v[1])), cfg, fs, r),
-            np.log([sc[2], sc[3]]), method="Nelder-Mead",
-            options={"maxiter": 40, "xatol": 0.01, "fatol": sc[0] * 1e-3})
-        polished.append((float(res.fun), pw, *(float(v) for v in np.exp(res.x))))
+        box = [sc[0], np.log([sc[2], sc[3]])]
+        try:
+            optimize.minimize(
+                timed(lambda v: _base_rate_score(base, pw, float(np.exp(v[0])), float(np.exp(v[1])), cfg, fs, r),
+                      box),
+                np.log([sc[2], sc[3]]), method="Nelder-Mead",
+                options={"maxiter": 40, "xatol": 0.01, "fatol": sc[0] * 1e-3})
+        except _OutOfTime:
+            say("dynamic polish stopped at the time limit")
+        polished.append((float(box[0]), pw, *(float(v) for v in np.exp(box[1]))))
     polished.sort()
     for p_ in polished:
         say(f"dynamic polish candidate: power {p_[1]}, attack {p_[2] * 1e3:.2f} ms, release {p_[3] * 1e3:.2f} ms, ESR {p_[0]:.3e}")
@@ -392,13 +419,19 @@ def fit_dynamic(train_pairs, sample_rate: int, cfg: DynConfig, progress=None,
         return _solve(_os_rows(search, pw, a, b, coarse, cfg, fs, r, *_range(search, pw, a, b, fs), spec),
                       cfg.input_coefs, cfg.level_coefs, _shape(cfg))[1]
 
+    if time.monotonic() > deadline:
+        polished = polished[:1]   # no time to re-rank them all
     ranked = sorted((os_score(p_[1], p_[2], p_[3]), *p_[1:]) for p_ in polished)
     e0, pw, a0, b0 = ranked[0]
-    res = optimize.minimize(lambda v: os_score(pw, float(np.exp(v[0])), float(np.exp(v[1]))),
-                            np.log([a0, b0]), method="Nelder-Mead",
-                            options={"maxiter": OS_POLISH_ITER, "xatol": 0.01, "fatol": e0 * 1e-3})
-    if res.fun < e0:
-        e0, a0, b0 = float(res.fun), *(float(v) for v in np.exp(res.x))
+    box = [e0, np.log([a0, b0])]
+    try:
+        optimize.minimize(timed(lambda v: os_score(pw, float(np.exp(v[0])), float(np.exp(v[1]))), box),
+                          np.log([a0, b0]), method="Nelder-Mead",
+                          options={"maxiter": OS_POLISH_ITER, "xatol": 0.01, "fatol": e0 * 1e-3})
+    except _OutOfTime:
+        say("dynamic oversampled polish stopped at the time limit")
+    if box[0] < e0:
+        e0, a0, b0 = float(box[0]), *(float(v) for v in np.exp(box[1]))
     if (pw, a0, b0) != (power, ta, tr):
         power, ta, tr = pw, a0, b0
         lo, hi = _range(data, power, ta, tr, fs)

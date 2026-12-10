@@ -11,7 +11,7 @@ everything runs inside the oversampler:
     y    = down( f(up(x) + B(z)) + D(z) )    (z held, delayed by d)
 
 f is a cubic spline, linear beyond its range; B and D are cubic splines of z,
-constant beyond theirs. Far fewer unknowns than a full (input, level)
+linear beyond the top of theirs. Far fewer unknowns than a full (input, level)
 surface, so the curve's shape at loud levels is pinned by all the data.
 """
 from __future__ import annotations
@@ -29,8 +29,24 @@ def envelope(x: np.ndarray, power: int, att: float, rel: float, state: float = 0
 
 
 def level_basis(z: np.ndarray, n_coef: int, lo: float, hi: float):
+    """Sparse design matrix of the level splines: cubic on [lo, hi], linear
+    beyond hi (with the end slope), constant below lo."""
+    from scipy import sparse
     from scipy.interpolate import BSpline
-    return BSpline.design_matrix(np.clip(z, lo, hi), level_knots(n_coef, lo, hi), 3)
+    t = level_knots(n_coef, lo, hi)
+    z = np.asarray(z, np.float64)
+    B = BSpline.design_matrix(np.clip(z, lo, hi), t, 3).tocsr()
+    over = z > hi
+    if not over.any():
+        return B
+    eps = 1e-6 * (hi - lo)
+    ends = BSpline.design_matrix(np.array([hi - eps, hi]), t, 3).toarray()
+    slope = (ends[1] - ends[0]) / eps
+    rows = np.flatnonzero(over)
+    ext = sparse.csr_matrix((np.outer(z[rows] - hi, slope).ravel(),
+                             (np.repeat(rows, n_coef), np.tile(np.arange(n_coef), len(rows)))),
+                            shape=B.shape)
+    return (B + ext).tocsr()
 
 
 class BiasCurveModel(Model):

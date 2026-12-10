@@ -24,13 +24,14 @@ RANGE_HEADROOM = 1.5
 CURVE_SMOOTH = 1e-9
 LEVEL_SMOOTH = 1e-6
 BIAS_RIDGE = 1e-8
+LEVEL_HEADROOM = 1.05
 
 
 @dataclass
 class BiasConfig:
     curve_coefs: int = 48
     level_coefs: int = 12
-    fit_seconds: float = 8.0
+    fit_seconds: float = 16.0
     chunk_s: float = 2.0
     context_s: float = 1.0
     oversampling: int = dsp.OVERSAMPLE
@@ -121,7 +122,9 @@ def fit_bias(train_pairs, sample_rate: int, cfg: BiasConfig, start, progress=Non
             z = np.concatenate([np.zeros(delay), z[:-delay]])
         levels.append(z)
     scored = np.concatenate([z[m > 0] for z, (_, _, m) in zip(levels, data)])
-    lo, hi = 0.0, float(scored.max()) * 1.05 or 1.0
+    # Beyond the top of the training envelopes the bias and offset continue
+    # straight (see the model).
+    lo, hi = 0.0, LEVEL_HEADROOM * float(scored.max()) or 1.0
     r = RANGE_HEADROOM * max(float(np.max(np.abs(dsp.up(x, spec)))) for x, _, _ in data)
     prob = _Problem(data, levels, cfg, spec, r, lo, hi)
     # Start from the identity curve (coefficients at the Greville points),

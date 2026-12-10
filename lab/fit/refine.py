@@ -93,7 +93,7 @@ def schedule(profile: dict, fs: int, quick: bool = False, zero_dc: bool = False,
         # with a level-dependent bias): few unknowns, so the curve's loud
         # shape is pinned by all the data.
         rounds = [("dynamic_curve", DynConfig(input_coefs=24, level_coefs=16, fit_seconds=secs, symmetric=symmetric)),
-                  ("bias_curve", BiasConfig(fit_seconds=secs / 2)),
+                  ("bias_curve", BiasConfig(fit_seconds=secs)),
                   ("dynamic_curve", DynConfig(input_coefs=8, level_coefs=24, fit_seconds=secs, seed=1,
                                               gain_only=True)),
                   ("dynamic_curve", DynConfig(input_coefs=32, level_coefs=24, fit_seconds=secs, seed=2,

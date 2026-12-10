@@ -47,8 +47,9 @@ class WHConfig:
 # Curve range relative to the largest value seen in training; beyond it the
 # curve continues linearly.
 # The curve spans this multiple of the largest training input (inputs beyond
-# it hold the end value). Spline coefficients with less than WEAK_SUPPORT of
-# the best-supported one's data are smoothed hard, so the curve continues
+# it hold the end value). Spline coefficients in the tails, beyond the
+# outermost ones with WEAK_SUPPORT of the best-supported one's data, are
+# smoothed hard, so the curve continues
 # straight (a clipper stays flat) where training data is sparse: a loud tone
 # at a resonant pre filter's peak drives the curve further than most
 # training material does. A wider range costs resolution near zero.
@@ -114,7 +115,14 @@ def _solve_coefs(branches, data, spec, ridge=1e-10, smooth=1e-9, unsupported=1e-
     for br in branches:
         n = len(br.coef)
         sup = support[i:i + n]
-        weak = sup < WEAK_SUPPORT * sup.max()
+        # Unsupported anywhere, or in the sparse tails beyond the outermost
+        # coefficients with WEAK_SUPPORT of the peak: interior coefficients
+        # (narrow ones packed at a kink) keep the light penalty.
+        weak = sup < 1e-4 * sup.max()
+        core = np.flatnonzero(sup >= WEAK_SUPPORT * sup.max())
+        if len(core):
+            weak[:core[0]] = True
+            weak[core[-1] + 1:] = True
         for j in range(n - 2):
             w = unsupported if weak[j:j + 3].any() else smooth
             d = np.zeros(n)

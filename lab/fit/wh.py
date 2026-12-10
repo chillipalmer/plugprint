@@ -475,5 +475,39 @@ def fit_wh(train_pairs, sample_rate: int, cfg: WHConfig, progress=None, linear_i
         say(f"wh iteration {it}/{outer}: train ESR {loss:.3e}")
         if loss < best[0]:
             best = (loss, snapshot())
+    if cfg.adapt_knots:
+        best = _try_corners(best, branches, data, spec, solve_linear_parts, say)
     params = [{"a": a, "coef": c, "r": r, "b": b, "knots": u} for a, c, r, b, u in best[1]]
     return WHModel(sample_rate, params, cfg.oversampling)
+
+
+def _try_corners(best, branches, data, spec, solve_linear_parts, say):
+    """Per branch, gather knots into sharp corners where the curve bends most
+    (a hard clipper's knees), nudged by a fraction of the local knot gap;
+    keep a change only if the training loss improves."""
+    def restore(snap):
+        for br, (a, c, r, b, u) in zip(branches, snap):
+            br.a, br.coef, br.r, br.b, br.unit = a.copy(), c.copy(), r, b.copy(), None if u is None else u.copy()
+
+    for i in range(len(branches)):
+        restore(best[1])
+        br = branches[i]
+        unit = br.unit if br.unit is not None else dsp.warped_unit_knots(len(br.coef))
+        corners = dsp.find_corners(dsp.CubicCurve(br.coef, br.r, br.unit))
+        if not corners:
+            continue
+        gaps = [float(np.min(np.abs(unit[1:-1] - w)) + 1e-4) for w in corners]
+        for shift in (0.0, -0.5, 0.5):
+            trial = dsp.corner_unit_knots(unit, [w + shift * g for w, g in zip(corners, gaps)])
+            if trial is None:
+                continue
+            restore(best[1])
+            branches[i].unit = trial
+            solve_linear_parts(branches, DEEP_ALTERNATIONS)
+            loss = _loss_and_grad_a(branches, data, spec)[0]
+            say(f"wh corners, branch {i + 1}, shift {shift:+.1f}: train ESR {loss:.3e}")
+            if loss < best[0]:
+                best = (loss, [(b.a.copy(), b.coef.copy(), b.r, b.b.copy(),
+                                None if b.unit is None else b.unit.copy()) for b in branches])
+    restore(best[1])
+    return best

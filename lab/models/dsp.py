@@ -284,6 +284,40 @@ def adapt_unit_knots(curve: CubicCurve, share: float = KNOT_ADAPT_SHARE, grid: i
     return unit
 
 
+CORNER_GAP = 1e-4
+
+
+def corner_unit_knots(unit: np.ndarray, corners, gap: float = CORNER_GAP) -> np.ndarray | None:
+    """Gather three knots at each corner position (on [-1, 1]), taking the
+    knots nearest to it, so the cubic can turn a sharp corner there (a hard
+    clipper's knee) without rounding it or ringing either side. None when
+    the corners do not fit."""
+    unit = np.asarray(unit, np.float64).copy()
+    inner = list(unit[1:-1])
+    for w in corners:
+        if not -1.0 + 4 * gap < w < 1.0 - 4 * gap or len(inner) < 3:
+            return None
+        for _ in range(3):
+            inner.pop(int(np.argmin([abs(v - w) for v in inner])))
+        inner += [w - gap, w, w + gap]
+    out = np.concatenate([[-1.0], np.sort(inner), [1.0]])
+    if len(out) != len(unit) or np.any(np.diff(out) <= 0):
+        return None
+    return out
+
+
+def find_corners(curve: "CubicCurve", count: int = 2, grid: int = 8001) -> list[float]:
+    """Unit positions where the curve bends most sharply (peaks of |f''|)."""
+    from scipy.signal import find_peaks
+    w = np.linspace(-1.0, 1.0, grid)
+    g = np.abs(curve.second_derivative(w * curve.r))
+    if not np.all(np.isfinite(g)) or g.max() <= 0:
+        return []
+    peaks, props = find_peaks(g, prominence=0.25 * g.max())
+    order = np.argsort(props["prominences"])[::-1][:count]
+    return sorted(float(w[peaks[i]]) for i in order)
+
+
 def basis(u: np.ndarray, n_coef: int, r: float, unit: np.ndarray | None = None):
     """Sparse design matrix of the cubic B-spline basis at clipped u."""
     from scipy.interpolate import BSpline

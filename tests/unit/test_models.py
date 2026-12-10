@@ -113,3 +113,22 @@ def test_adapted_knots_gather_at_a_kink():
                           - target)[np.abs(u) < 0.25])
     assert err < first / 10
     assert np.sum(np.abs(np.abs(unit * r) - 0.35) < 0.05) >= 8
+
+
+def test_corner_knots_fit_a_hard_clip():
+    """Knots gathered at the clip points fit a hard clip almost exactly."""
+    from lab.models import dsp
+    r, n = 2.0, 32
+    u = np.linspace(-r, r, 20001)
+    y = np.clip(2 * u, -0.7, 0.7)
+    def fit(unit):
+        B = dsp.basis(u, n, r, unit).toarray()
+        c = np.linalg.lstsq(B, y, rcond=None)[0]
+        return c, float(np.mean((B @ c - y) ** 2) / np.mean(y ** 2))
+    c, err = fit(None)
+    curve = dsp.CubicCurve(c, r)
+    corners = dsp.find_corners(curve)
+    assert np.allclose(np.abs(corners), 0.35 / r, atol=0.02)
+    unit = dsp.corner_unit_knots(dsp.warped_unit_knots(n), [-0.35 / r, 0.35 / r])
+    dsp.check_unit_knots(unit, n)
+    assert fit(unit)[1] < 1e-3 * err

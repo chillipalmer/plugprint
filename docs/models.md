@@ -30,7 +30,9 @@ rounds, or when the compute budget runs out.
 Wiener-Hammerstein starts come from the quietest measured sweep: at -48 dBFS
 the target is nearly linear, so a rational fit recovers the poles and zeros
 of its filters, and every allocation of them to the pre filter is tried.
-Spline knots then move towards the curve's bends, and post filters are held
+Spline knots then move towards the curve's bends (at the end of the fit,
+three knots can gather at each of a curve's sharpest bends, so a hard
+clipper's knees are exact corners), and post filters are held
 to zero DC gain when the tone measurements show a DC blocker after the
 curve.
 

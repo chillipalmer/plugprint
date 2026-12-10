@@ -46,12 +46,13 @@ class WHConfig:
 
 # Curve range relative to the largest value seen in training; beyond it the
 # curve continues linearly.
-# The curve spans this multiple of the largest training input, and spline
-# coefficients with less than WEAK_SUPPORT of the best-supported one's data
-# are smoothed hard, so the curve continues straight (a clipper stays flat)
-# where training data is sparse: a loud tone at a resonant pre filter's peak
-# drives the curve further than most training material does.
-RANGE_HEADROOM = 1.5
+# The curve spans this multiple of the largest training input (inputs beyond
+# it hold the end value). Spline coefficients with less than WEAK_SUPPORT of
+# the best-supported one's data are smoothed hard, so the curve continues
+# straight (a clipper stays flat) where training data is sparse: a loud tone
+# at a resonant pre filter's peak drives the curve further than most
+# training material does. A wider range costs resolution near zero.
+RANGE_HEADROOM = 1.25
 WEAK_SUPPORT = 1e-2
 # Curve/post-filter alternations once a start is chosen (screening uses 2).
 DEEP_ALTERNATIONS = 4

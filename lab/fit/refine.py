@@ -12,6 +12,7 @@ from ..capture import Capture
 from ..dataset import DatasetView
 from ..models.dsp import OversamplerSpec
 from ..validate.thresholds import CLONE, VERDICT
+from . import checkpoint
 from . import recurrent as rec
 from .data import aligned_pairs, dev_esr
 from .linear import fit_fir, taps_for
@@ -120,7 +121,8 @@ def _latency(family: str, cfg, fs: int) -> int:
     return 0
 
 
-def refine(capture: Capture, budget_s: float = 7200.0, quick: bool = False, progress=None) -> FitResult:
+def refine(capture: Capture, budget_s: float = 7200.0, quick: bool = False, progress=None,
+           resume: bool = True) -> FitResult:
     say = progress or (lambda m: None)
     prof = capture.record["profile"]
     fs = capture.record["render"]["sample_rate_hz"]
@@ -140,7 +142,30 @@ def refine(capture: Capture, budget_s: float = 7200.0, quick: bool = False, prog
     history: list[float] = []
     round_times: list[float] = []
     result = FitResult(None, rounds[0][0])
+    key = f"fit_{capture.record['id']}"
+    done = 0
+    state = checkpoint.load(key) if resume else None
+    if state:
+        from ..package import load_package
+        best = (state["best_score"], load_package(state["best_model"])[1])
+        history, round_times, done = state["history"], state["round_times"], state["done"]
+        t0 -= state["elapsed"]
+        say(f"resuming after round {done} (best dev ESR {best[0]:.3e})")
+
+    def keep(i, finished=False):
+        from ..package import save_package
+        manifest = save_package(best[1], capture=capture.record, config_extra={"checkpoint": key})
+        checkpoint.save(key, {"best_score": best[0], "best_model": manifest["id"], "history": history,
+                              "round_times": round_times, "done": i, "elapsed": time.monotonic() - t0,
+                              "finished": finished, "stop_reason": result.stop_reason,
+                              "budget_exhausted": result.budget_exhausted})
+
     for i, (family, cfg) in enumerate(rounds, 1):
+        if state and state.get("finished"):
+            result.stop_reason, result.budget_exhausted = state["stop_reason"], state["budget_exhausted"]
+            break
+        if i <= done:
+            continue
         if best is not None and family != best[1].family and best[0] <= MARGIN * target:
             # A fallback family is only worth its cost when the current one
             # misses the threshold.
@@ -181,6 +206,8 @@ def refine(capture: Capture, budget_s: float = 7200.0, quick: bool = False, prog
         if best is None or score < best[0]:
             best = (score, model)
         history.append(best[0])
+        if resume:
+            keep(i)
         structure = {"wiener_hammerstein": STRUCTURE_ESR, "dynamic_curve": DYNAMIC_STRUCTURE_ESR}
         goal = (min(MARGIN * target, structure[family]) if family in structure
                 else MARGIN * target)
@@ -200,6 +227,8 @@ def refine(capture: Capture, budget_s: float = 7200.0, quick: bool = False, prog
     else:
         result.stop_reason = result.stop_reason or "all refinement rounds used"
         result.budget_exhausted = best[0] > target
+    if resume and not (state and state.get("finished")):
+        keep(len(rounds), finished=True)
     result.model = best[1]
     result.family = best[1].family
     result.history = history

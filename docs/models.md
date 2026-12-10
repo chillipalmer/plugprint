@@ -34,6 +34,12 @@ Spline knots then move towards the curve's bends, and post filters are held
 to zero DC gain when the tone measurements show a DC blocker after the
 curve.
 
+After each round the loop's state and best model so far are saved under the
+data root (`checkpoints/`). A run of the same target and preset that was
+stopped part way, by the same committed code version, reuses its capture and
+continues after its last finished round; the checkpoint is removed once
+validation finishes.
+
 Level-dependent curve fits search the detector's attack and release on a
 grid at the base rate, polish the best few, then re-rank and polish them
 through the oversampler, where an oversampled target's aliasing no longer

@@ -6,6 +6,7 @@ import time
 from . import records
 from .capture import Capture, load_capture, run_capture
 from .dataset import DatasetConfig
+from .fit import checkpoint
 from .fit.refine import refine
 from .measure import MeasureConfig
 from .package import save_package
@@ -26,25 +27,43 @@ def unmodellable_report(capture: Capture, verdict: dict) -> dict:
     return report
 
 
-def fit_and_validate(capture: Capture, budget_s: float = 7200.0, quick: bool = False, progress=None) -> dict:
+def fit_and_validate(capture: Capture, budget_s: float = 7200.0, quick: bool = False, progress=None,
+                     resume: bool = True) -> dict:
     early = profile_verdict(capture.record["profile"])
     if early:
         return unmodellable_report(capture, early)
-    fit = refine(capture, budget_s=budget_s, quick=quick, progress=progress)
+    fit = refine(capture, budget_s=budget_s, quick=quick, progress=progress, resume=resume)
     manifest = save_package(fit.model, capture=capture.record,
                             config_extra={"fit": {"dev_esr_history": fit.history, "stop_reason": fit.stop_reason,
                                                   "budget_exhausted": fit.budget_exhausted,
                                                   "seconds": round(fit.seconds, 1)}})
-    return validate(capture, manifest, fit.model, fit_history=fit.history,
-                    budget_exhausted=fit.budget_exhausted, progress=progress)
+    report = validate(capture, manifest, fit.model, fit_history=fit.history,
+                      budget_exhausted=fit.budget_exhausted, progress=progress)
+    checkpoint.clear(f"fit_{capture.record['id']}")
+    return report
 
 
-def run(kind: str, ref: str, preset: str = "full", budget_s: float = 7200.0, progress=None) -> dict:
+def run(kind: str, ref: str, preset: str = "full", budget_s: float = 7200.0, progress=None,
+        resume: bool = True) -> dict:
+    """With `resume`, a run of the same target and preset that was stopped
+    part way (by the same code version) reuses its capture and continues
+    fitting after its last finished round."""
     t0 = time.monotonic()
     backend = open_backend(kind, ref)
-    capture = run_capture(backend, MeasureConfig.preset(preset), DatasetConfig.preset(preset), progress=progress)
-    report = fit_and_validate(capture, budget_s=budget_s - (time.monotonic() - t0), quick=preset == "quick",
+    key = f"run_{kind}_{ref}_{preset}"
+    state = checkpoint.load(key) if resume else None
+    if state:
+        capture = load_capture(state["capture_id"])
+        if progress:
+            progress(f"resuming with capture {state['capture_id']}")
+    else:
+        capture = run_capture(backend, MeasureConfig.preset(preset), DatasetConfig.preset(preset),
                               progress=progress)
+        if resume:
+            checkpoint.save(key, {"capture_id": capture.record["id"]})
+    report = fit_and_validate(capture, budget_s=budget_s - (time.monotonic() - t0), quick=preset == "quick",
+                              progress=progress, resume=resume)
+    checkpoint.clear(key)
     return report
 
 

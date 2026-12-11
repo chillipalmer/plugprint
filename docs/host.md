@@ -46,6 +46,40 @@ worker binary elsewhere.
   a zero-length process call), and saves and restores component and
   controller state.
 
+## Command line
+
+```sh
+plugprint plugin effects <bundle>                 # effect classes in a bundle
+plugprint plugin params <bundle> --class 0        # parameter ids, titles and displayed values
+plugprint measure plugin:<label> --bundle <bundle> --class 0 \
+    --set "<parameter title>=<text as displayed>" --set-value "<id or title>=<0..1>"
+```
+
+`<label>` is your own name for the target at those settings (letters, digits,
+`.`, `_`, `-`). The class, parameter ids and normalised values are kept in
+`targets/<label>.json` in the data root; the bundle path is not. Measuring the
+same label with other settings is refused. `--set` asks the plugin to turn
+displayed text into a value, so the text must be one the plugin accepts; the
+command prints each setting as the plugin then displays it. `run` takes the
+same options.
+
+## Moving a capture
+
+A capture is made where the plugin is installed and can be fitted anywhere:
+
+```sh
+plugprint pack <capture id> <file or directory>   # on the machine with the plugin
+plugprint unpack <file>                           # on the machine that fits
+plugprint fit <capture id>
+plugprint validate <capture id> <model id>
+```
+
+The archive holds the capture record, its experiment records, every audio and
+array blob they name, and the target's settings file. `unpack` accepts only
+those kinds of file and checks every blob against its hash. Validation uses
+the stored target measurements, so it does not need the plugin. Archives are
+personal captures: keep them out of the repository.
+
 ## Self-test plugin
 
 `host/selftest/` builds a plugin with three effects: B04 and B06 reproduced

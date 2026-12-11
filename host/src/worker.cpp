@@ -13,7 +13,8 @@
 //   {"cmd":"load","path":P}                               -> {"ok":true,"classes":[...]}
 //   {"cmd":"open","class":I,"sample_rate":SR,"max_block":N,"channels":"auto|mono|stereo"}
 //                                                         -> {"ok":true,"latency":L,"tail":T,"channels":C}
-//   {"cmd":"params"}                                      -> {"ok":true,"params":[...]}
+//   {"cmd":"params"}  -> {"ok":true,"params":[{id,title,units,steps,default,flags,value,display}]}
+//   {"cmd":"value_of","id":ID,"text":"..."}               -> {"ok":true,"value":V}
 //   {"cmd":"set_param","id":ID,"value":V}                 -> {"ok":true}
 //   {"cmd":"process","n":N} + N floats                    -> {"ok":true,"n":N,"lr_max_diff":D} + N floats
 //   {"cmd":"get_state"}                                   -> {"ok":true,"component":B64,"controller":B64}
@@ -394,12 +395,29 @@ public:
 				o << ",";
 			o << "{\"id\":" << info.id << ",\"title\":" << quote (VST3::StringConvert::convert (info.title))
 			  << ",\"units\":" << quote (VST3::StringConvert::convert (info.units))
-			  << ",\"steps\":" << info.stepCount << ",\"default\":" << num (info.defaultNormalizedValue)
-			  << ",\"flags\":" << info.flags << ",\"value\":" << num (controller->getParamNormalized (info.id))
+			  << ",\"steps\":" << info.stepCount << ",\"default\":" << num (info.defaultNormalizedValue);
+			const ParamValue value = controller->getParamNormalized (info.id);
+			String128 text {};
+			const bool shown = controller->getParamStringByValue (info.id, value, text) == kResultOk;
+			o << ",\"flags\":" << info.flags << ",\"value\":" << num (value)
+			  << ",\"display\":" << (shown ? quote (VST3::StringConvert::convert (text)) : std::string ("null"))
 			  << "}";
 		}
 		o << "]}";
 		reply (o.str ());
+	}
+
+	void valueOf (Request& r)
+	{
+		if (!controller)
+			return fail ("no editor controller");
+		const ParamID id = static_cast<ParamID> (r["id"].n);
+		String128 text {};
+		VST3::StringConvert::convert (r["text"].s, text);
+		ParamValue v = 0.0;
+		if (controller->getParamValueByString (id, text, v) != kResultOk)
+			return fail ("the plugin cannot read that value");
+		reply ("{\"ok\":true,\"value\":" + num (v) + "}");
 	}
 
 	void setParam (Request& r)
@@ -656,6 +674,8 @@ int main ()
 			host->params ();
 		else if (cmd == "set_param")
 			host->setParam (r);
+		else if (cmd == "value_of")
+			host->valueOf (r);
 		else if (cmd == "process")
 			host->process (r);
 		else if (cmd == "get_state")

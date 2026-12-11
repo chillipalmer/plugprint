@@ -1,8 +1,9 @@
-"""Command line: plugprint measure | fit | validate | run | export | report."""
+"""Command line: plugprint measure | fit | validate | run | export | report | plugin | pack | unpack."""
 from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 import time
 
@@ -12,6 +13,57 @@ from . import records
 def _target(spec: str) -> tuple[str, str]:
     kind, _, ref = spec.partition(":")
     return ("benchmark", kind) if not ref else (kind, ref)
+
+
+_REF = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
+
+
+def _plugin_args(p: argparse.ArgumentParser) -> None:
+    g = p.add_argument_group("plugin targets (plugin:NAME, where NAME is your own label)")
+    g.add_argument("--bundle", help="path to the plugin bundle; it is never written to records")
+    g.add_argument("--class", dest="class_index", type=int, default=0,
+                   help="effect class index (see 'plugprint plugin effects')")
+    g.add_argument("--set", dest="texts", action="append", default=[], metavar="PARAM=TEXT",
+                   help="set a parameter to a value as the plugin displays it, such as 'Band 1 Gain=3.0'")
+    g.add_argument("--set-value", dest="values", action="append", default=[], metavar="PARAM=0..1",
+                   help="set a parameter by normalised value")
+
+
+def _backend(args):
+    """The render backend for a target spec, with plugin settings applied.
+    Plugin settings are kept under targets/NAME.json in the data root
+    (class, parameter ids and values, never the bundle path)."""
+    kind, ref = _target(args.target)
+    if kind != "plugin":
+        from .render import open_backend
+        return kind, ref, open_backend(kind, ref)
+    from pathlib import Path
+
+    from .render.base import TargetRef
+    from .render.plugin_backend import PluginBackend, list_effects, resolve_settings
+    if not args.bundle:
+        raise SystemExit("plugin targets need --bundle")
+    if not _REF.match(ref):
+        raise SystemExit("plugin labels use letters, digits, '.', '_' and '-' only")
+    effects = list_effects(args.bundle)
+    if not 0 <= args.class_index < len(effects):
+        raise SystemExit(f"the bundle has {len(effects)} effect classes")
+    chosen, shown = resolve_settings(args.bundle, args.class_index, args.texts, args.values)
+    settings = {"class_index": args.class_index, "version": effects[args.class_index].get("version") or "unknown",
+                "params": {str(k): v for k, v in sorted(chosen.items())},
+                "shown": {p["title"]: p.get("display") for p in shown if p["id"] in chosen}}
+    path = records.data_root() / "targets" / f"{ref}.json"
+    if path.exists():
+        old = json.loads(path.read_text(encoding="utf-8"))
+        if old.get("params") != settings["params"] or old.get("class_index") != args.class_index:
+            raise SystemExit(f"'{ref}' was measured with other settings; use a new label")
+    else:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(settings, indent=2) + "\n", encoding="utf-8")
+    for title, text in settings["shown"].items():
+        print(f"  {title}: {text}", file=sys.stderr)
+    target = TargetRef("plugin", ref, str(settings["version"]), "third_party")
+    return kind, ref, PluginBackend(target, Path(args.bundle), args.class_index, params=chosen)
 
 
 def _say(quiet: bool):
@@ -51,6 +103,7 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("measure", help="run the measurement protocol and render the dataset")
     p.add_argument("target", help="benchmark id such as B06, or kind:ref")
     p.add_argument("--preset", choices=["full", "quick"], default="full")
+    _plugin_args(p)
 
     p = sub.add_parser("fit", help="fit a model to a capture")
     p.add_argument("capture")
@@ -65,6 +118,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("target")
     p.add_argument("--preset", choices=["full", "quick"], default="full")
     p.add_argument("--budget", type=float, default=7200.0)
+    _plugin_args(p)
 
     p = sub.add_parser("export", help="copy a model package out of the data root")
     p.add_argument("model")
@@ -76,6 +130,18 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("report")
     p.add_argument("--json", action="store_true")
 
+    p = sub.add_parser("plugin", help="look inside a plugin bundle")
+    p.add_argument("what", choices=["effects", "params"])
+    p.add_argument("bundle")
+    p.add_argument("--class", dest="class_index", type=int, default=0)
+
+    p = sub.add_parser("pack", help="write a capture and everything it needs into one file")
+    p.add_argument("capture")
+    p.add_argument("destination", help="file or directory")
+
+    p = sub.add_parser("unpack", help="add a packed capture to this data root")
+    p.add_argument("archive")
+
     args = ap.parse_args(argv)
     say = _say(args.quiet)
 
@@ -83,8 +149,7 @@ def main(argv: list[str] | None = None) -> int:
         from .capture import run_capture
         from .dataset import DatasetConfig
         from .measure import MeasureConfig
-        from .render import open_backend
-        cap = run_capture(open_backend(*_target(args.target)), MeasureConfig.preset(args.preset),
+        cap = run_capture(_backend(args)[2], MeasureConfig.preset(args.preset),
                           DatasetConfig.preset(args.preset), progress=say)
         print(cap.record["id"])
         print(json.dumps({k: v for k, v in cap.record["profile"].items() if k != "evidence"}, indent=2))
@@ -112,12 +177,36 @@ def main(argv: list[str] | None = None) -> int:
         print_report(rep)
     elif args.cmd == "run":
         from .pipeline import run
-        rep = run(*_target(args.target), preset=args.preset, budget_s=args.budget, progress=say)
+        kind, ref, backend = _backend(args)
+        rep = run(kind, ref, preset=args.preset, budget_s=args.budget, progress=say, backend=backend)
         print_report(rep)
     elif args.cmd == "export":
         from .package import export_package
         out = export_package(args.model, args.destination, allow_third_party=args.allow_third_party)
         print(f"exported {out.name}")
+    elif args.cmd == "plugin":
+        from .render.plugin_backend import PluginBackend, list_effects
+        if args.what == "effects":
+            for i, e in enumerate(list_effects(args.bundle)):
+                print(f"{i:3}  {e.get('name')}  ({e.get('sub_categories')}, version {e.get('version')})")
+        else:
+            from pathlib import Path
+
+            from .render.base import TargetRef
+            inst = PluginBackend(TargetRef("plugin", "probe", "0", "third_party"), Path(args.bundle),
+                                 args.class_index).new_instance(48000)
+            try:
+                for q in inst.params():
+                    kind = "switch" if q["steps"] == 1 else (f"{q['steps'] + 1} steps" if q["steps"] else "")
+                    print(f"{q['id']:>10}  {q['title']:32} {q.get('display') or '':>14} {q['units']:6} {kind}")
+            finally:
+                inst.close()
+    elif args.cmd == "pack":
+        from .transfer import pack
+        print(pack(args.capture, args.destination))
+    elif args.cmd == "unpack":
+        from .transfer import unpack
+        print(unpack(args.archive))
     elif args.cmd == "report":
         rep = records.read_record("reports", args.report)
         if args.json:

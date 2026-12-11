@@ -181,6 +181,10 @@ class PluginInstance:
     def params(self) -> list[dict]:
         return self.worker.request({"cmd": "params"})["params"]
 
+    def value_of(self, pid: int, text: str) -> float:
+        """The normalised value the plugin gives for a display text, such as "Off" or "-3.0"."""
+        return float(self.worker.request({"cmd": "value_of", "id": int(pid), "text": str(text)})["value"])
+
     def set_param(self, pid: int, value: float) -> None:
         self.worker.request({"cmd": "set_param", "id": int(pid), "value": float(value)})
 
@@ -213,3 +217,41 @@ class PluginBackend:
 
     def new_instance(self, sample_rate: int) -> PluginInstance:
         return PluginInstance(self, sample_rate)
+
+
+def find_param(params: list[dict], key: str) -> dict:
+    """A parameter by id or by title (case and spacing ignored)."""
+    if key.strip().isdigit():
+        hits = [p for p in params if p["id"] == int(key)]
+    else:
+        want = " ".join(key.split()).casefold()
+        hits = [p for p in params if " ".join(p["title"].split()).casefold() == want]
+    if len(hits) != 1:
+        raise ValueError(f"{'no' if not hits else 'more than one'} parameter matches {key!r}")
+    return hits[0]
+
+
+def resolve_settings(bundle: str | os.PathLike, class_index: int, texts: list[str] = (),
+                     values: list[str] = (), sample_rate: int = 48000) -> tuple[dict, list[dict]]:
+    """Turn "KEY=TEXT" (a display text the plugin understands) and "KEY=0.25"
+    (a normalised value) settings into {id: normalised value}. Returns the
+    values and the parameter list as the plugin shows it once they are set,
+    so the caller can confirm each setting landed."""
+    probe = PluginBackend(TargetRef("plugin", "probe", "0", "third_party"), Path(bundle), class_index)
+    inst = probe.new_instance(sample_rate)
+    try:
+        params = inst.params()
+        chosen: dict[int, float] = {}
+        for item, by_text in [(t, True) for t in texts] + [(v, False) for v in values]:
+            key, sep, val = item.partition("=")
+            if not sep:
+                raise ValueError(f"settings look like KEY=VALUE, not {item!r}")
+            p = find_param(params, key)
+            v = inst.value_of(p["id"], val) if by_text else float(val)
+            if not 0.0 <= v <= 1.0:
+                raise ValueError(f"{key!r}: normalised values run from 0 to 1")
+            inst.set_param(p["id"], v)
+            chosen[int(p["id"])] = v
+        return chosen, inst.params()
+    finally:
+        inst.close()

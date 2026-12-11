@@ -1,0 +1,23 @@
+name: host-macos
+
+on:
+  pull_request:
+    paths: ["host/**", "lab/render/plugin_backend.py", ".github/workflows/host-macos.yml"]
+  workflow_dispatch:
+
+jobs:
+  host-macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: pip install -e ".[dev]"
+      - name: Build the plugin host and self-test plugin
+        run: |
+          cmake -S host -B host/build -DCMAKE_BUILD_TYPE=Release
+          cmake --build host/build -j 4
+      - name: Host tests
+        run: pytest -q tests/host

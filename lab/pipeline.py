@@ -28,11 +28,11 @@ def unmodellable_report(capture: Capture, verdict: dict) -> dict:
 
 
 def fit_and_validate(capture: Capture, budget_s: float = 7200.0, quick: bool = False, progress=None,
-                     resume: bool = True) -> dict:
+                     resume: bool = True, grade: str | None = None) -> dict:
     early = profile_verdict(capture.record["profile"])
     if early:
         return unmodellable_report(capture, early)
-    fit = refine(capture, budget_s=budget_s, quick=quick, progress=progress, resume=resume)
+    fit = refine(capture, budget_s=budget_s, quick=quick, progress=progress, resume=resume, grade=grade)
     manifest = save_package(fit.model, capture=capture.record,
                             config_extra={"fit": {"dev_esr_history": fit.history, "stop_reason": fit.stop_reason,
                                                   "budget_exhausted": fit.budget_exhausted,
@@ -45,7 +45,7 @@ def fit_and_validate(capture: Capture, budget_s: float = 7200.0, quick: bool = F
 
 
 def run(kind: str, ref: str, preset: str = "full", budget_s: float = 7200.0, progress=None,
-        resume: bool = True, backend=None) -> dict:
+        resume: bool = True, backend=None, grade: str | None = None) -> dict:
     """With `resume`, a run of the same target and preset that was stopped
     part way (by the same code version) reuses its capture and continues
     fitting after its last finished round. Pass `backend` to render through
@@ -65,7 +65,7 @@ def run(kind: str, ref: str, preset: str = "full", budget_s: float = 7200.0, pro
         if resume:
             checkpoint.save(key, {"capture_id": capture.record["id"]})
     report = fit_and_validate(capture, budget_s=budget_s - (time.monotonic() - t0), quick=preset == "quick",
-                              progress=progress, resume=resume)
+                              progress=progress, resume=resume, grade=grade)
     checkpoint.clear(key)
     return report
 

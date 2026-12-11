@@ -88,6 +88,12 @@ def print_report(rep: dict) -> None:
             res = "pass" if c["passed"] else "FAIL"
             extra = f"  {c['failing']}" if c.get("failing") else ""
             print(f"  {c['name']:28} {val:>14} {lim:>12}  {res}{extra}")
+    g = rep.get("metrics", {}).get("grade")
+    if g:
+        lim = ", ".join(f"{k} {val:.0e}" for k, val in g["limits"].items())
+        print(f"\n  grade: {g['name'] or 'none'}  ({lim}"
+              + (f"; raised by the repeatability floor: {', '.join(g['capped_by_floor'])}" if g["capped_by_floor"] else "")
+              + ")")
     print()
     for r in v.get("reasons", []):
         print(f"  - {r}")
@@ -109,6 +115,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("capture")
     p.add_argument("--budget", type=float, default=7200.0, help="compute budget in seconds")
     p.add_argument("--quick", action="store_true")
+    p.add_argument("--grade", choices=["functional", "close", "transparent", "reference"],
+                   help="keep refining past pass until this fidelity grade or the budget")
 
     p = sub.add_parser("validate", help="validate a model package against its capture")
     p.add_argument("capture")
@@ -118,6 +126,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("target")
     p.add_argument("--preset", choices=["full", "quick"], default="full")
     p.add_argument("--budget", type=float, default=7200.0)
+    p.add_argument("--grade", choices=["functional", "close", "transparent", "reference"],
+                   help="keep refining past pass until this fidelity grade or the budget")
     _plugin_args(p)
 
     p = sub.add_parser("export", help="copy a model package out of the data root")
@@ -158,10 +168,11 @@ def main(argv: list[str] | None = None) -> int:
         from .fit.refine import refine
         from .package import save_package
         cap = load_capture(args.capture)
-        fit = refine(cap, budget_s=args.budget, quick=args.quick, progress=say)
+        fit = refine(cap, budget_s=args.budget, quick=args.quick, progress=say, grade=args.grade)
         man = save_package(fit.model, capture=cap.record,
                            config_extra={"fit": {"dev_esr_history": fit.history, "stop_reason": fit.stop_reason,
                                                  "budget_exhausted": fit.budget_exhausted,
+                                                 "stalled": fit.stalled,
                                                  "seconds": round(fit.seconds, 1)}})
         print(man["id"])
     elif args.cmd == "validate":
@@ -178,7 +189,8 @@ def main(argv: list[str] | None = None) -> int:
     elif args.cmd == "run":
         from .pipeline import run
         kind, ref, backend = _backend(args)
-        rep = run(kind, ref, preset=args.preset, budget_s=args.budget, progress=say, backend=backend)
+        rep = run(kind, ref, preset=args.preset, budget_s=args.budget, progress=say, backend=backend,
+                  grade=args.grade)
         print_report(rep)
     elif args.cmd == "export":
         from .package import export_package

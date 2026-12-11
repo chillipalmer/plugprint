@@ -16,6 +16,7 @@ from ..models.base import Model
 from ..package import load_package
 from .backend import ModelBackend
 from .compare import compare
+from .grades import grade
 from .thresholds import CLONE, VERDICT
 
 
@@ -114,6 +115,14 @@ def validate(capture: Capture, manifest: dict, model: Model, *, fit_history: lis
                  "core": True, "applicable": True,
                  "note": f"{10 * math.log10(max(test_esr, 1e-30)):.1f} dB over {len(per_segment)} test segments"})
 
+    quiet = quiet_segments(per_segment, levels)
+    quiet_ok = quiet["worst_esr"] is None or quiet["worst_esr"] <= limit
+    rows.append({"name": "esr_quiet_segments", "value": quiet["worst_esr"], "limit": limit,
+                 "passed": quiet_ok, "core": False, "applicable": quiet["count"] > 0,
+                 "failing": "" if quiet_ok else
+                 f"{quiet['count']} segments more than {quiet['below_loudest_db']:.0f} dB below the loudest",
+                 "note": "worst ESR among the quiet test segments, so loud material cannot hide quiet errors"})
+
     say("clone measurement")
     pkg_model = lambda: load_package(manifest["id"])[1]
     backend = ModelBackend(pkg_model, manifest["latency_samples"], manifest.get("extra_delay_samples", 0),
@@ -153,6 +162,10 @@ def validate(capture: Capture, manifest: dict, model: Model, *, fit_history: lis
                  "passed": delta <= CLONE["reproducibility_db"], "core": True, "applicable": True})
 
     verdict = decide(rows, fit_history, budget_exhausted, stalled, list(zip(per_segment, levels)))
+    graded = grade(test_esr, floor)
+    if verdict["outcome"] not in ("pass", "pass_with_limits"):
+        # A grade describes a working clone; without one the ESR alone says little.
+        graded = {**graded, "name": None, "note": f"no grade: verdict is {verdict['outcome']}"}
     report = {
         "schema": "plugprint.report/1", "id": records.new_id("rep"), "created_utc": records.utc_now(),
         "code_version": records.code_version(), "target": capture.record["target"],
@@ -160,7 +173,7 @@ def validate(capture: Capture, manifest: dict, model: Model, *, fit_history: lis
         "floor_db": -400.0 if math.isinf(floor) else round(floor, 3),
         "metrics": {"test_esr": test_esr, "test_esr_per_segment": per_segment,
                     "test_segment_rms_dbfs": [round(v, 2) for v in levels],
-                    "quiet_segments": quiet_segments(per_segment, levels), "dev_esr_history": fit_history,
+                    "quiet_segments": quiet, "grade": graded, "dev_esr_history": fit_history,
                     "family": manifest["family"], "profile": {k: v for k, v in prof.items() if k != "evidence"}},
         "checks": [_clean(r) for r in rows],
         "verdict": verdict,
@@ -172,8 +185,8 @@ def validate(capture: Capture, manifest: dict, model: Model, *, fit_history: lis
 
 
 def quiet_segments(per_segment: list[float], levels: list[float], below_db: float = 12.0) -> dict:
-    """Report-only summary of the test segments more than `below_db` under the
-    loudest one: their count and worst ESR. Not a pass/fail row yet."""
+    """Summary of the test segments more than `below_db` under the loudest
+    one: their count and worst ESR (the esr_quiet_segments row)."""
     if not levels:
         return {"count": 0, "worst_esr": None, "below_loudest_db": below_db}
     top = max(levels)

@@ -11,6 +11,7 @@ from dataclasses import dataclass, field, replace
 from ..capture import Capture
 from ..dataset import DatasetView
 from ..models.dsp import OversamplerSpec
+from ..validate import grades
 from ..validate.thresholds import CLONE, VERDICT
 from . import checkpoint
 from . import recurrent as rec
@@ -136,12 +137,17 @@ def _latency(family: str, cfg, fs: int) -> int:
 
 
 def refine(capture: Capture, budget_s: float = 7200.0, quick: bool = False, progress=None,
-           resume: bool = True) -> FitResult:
+           resume: bool = True, grade: str | None = None) -> FitResult:
+    """With `grade`, keep refining past the pass threshold until the dev ESR
+    meets that fidelity grade's limit (with margin) or the budget runs out."""
     say = progress or (lambda m: None)
     prof = capture.record["profile"]
     fs = capture.record["render"]["sample_rate_hz"]
     view = DatasetView(capture.record["splits"], "fit")
     target = CLONE["esr"]["linear" if prof["linear"] else "nonlinear"]
+    if grade:
+        target = min(target, grades.limit(grade, prof.get("repeatability_floor_db")))
+        say(f"aiming for the {grade} grade: dev ESR {MARGIN * target:.1e}")
     rounds = schedule(prof, fs, quick, zero_dc=blocks_dc(capture.measurement),
                       symmetric=makes_no_even_harmonics(capture.measurement))
     pairs = {}

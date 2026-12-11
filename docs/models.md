@@ -113,7 +113,28 @@ removed) above 1e-4.
 The report lists each test segment's ESR and RMS level, and summarises the
 segments more than 12 dB below the loudest one (count and worst ESR) so a
 pooled ESR dominated by loud material cannot hide quiet-passage errors. The
-quiet summary is reported only; it does not yet decide the verdict.
+secondary row `esr_quiet_segments` holds that worst quiet ESR to the same
+limit as the pooled one.
+
+## Fidelity grades
+
+A report that passes, with or without limits, names a grade from its test
+ESR:
+
+| Grade | Test ESR |
+| --- | --- |
+| reference | 1e-5 |
+| transparent | 1e-4 |
+| close | 1e-3 |
+| functional | 1e-2 |
+
+No grade asks for better than the target matches itself: each limit is
+raised to four times the repeatability floor (as an ESR) when that is
+larger, and the report lists the grades the floor raised. A bit-identical
+target has no floor. `plugprint run --grade NAME` (or `fit --grade`) keeps
+refining past the pass threshold until the dev ESR meets that grade with
+the usual margin, or the budget runs out; the pass thresholds and verdicts
+do not change.
 
 | Verdict | Rule |
 | --- | --- |

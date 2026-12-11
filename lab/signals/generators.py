@@ -222,8 +222,20 @@ def synth_music(seconds: float, peak_dbfs: float, seed: int, voice: str = "a", f
     return _norm_peak(x, peak_dbfs)
 
 
+def asym_tone(freq: float, samples: int, peak_dbfs: float, second: float = 0.5, phase: float = 0.0,
+              fs: int = FS, seed=None) -> np.ndarray:
+    """A sine plus `second` times its second harmonic: positive and negative
+    peaks differ, so even-order (asymmetric) behaviour is driven harder at a
+    given peak level than by a plain sine."""
+    n = np.arange(int(samples))
+    w = 2 * math.pi * freq * n / fs
+    x = np.sin(w) + second * np.sin(2 * w + phase)
+    ramp = min(len(x) // 4, int(0.005 * fs))
+    return _norm_peak(_fade(x, ramp, ramp), peak_dbfs)
+
+
 GENERATORS = {
-    "silence": silence, "sine": sine, "exp_sweep": exp_sweep, "two_tone": two_tone,
+    "silence": silence, "sine": sine, "exp_sweep": exp_sweep, "two_tone": two_tone, "asym_tone": asym_tone,
     "level_steps": level_steps, "pink_noise": pink_noise, "noise": noise,
     "level_walk_noise": level_walk_noise, "tone_walk": tone_walk, "transients": transients, "synth_music": synth_music,
 }

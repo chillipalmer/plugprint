@@ -274,6 +274,52 @@
       "type": "string",
       "pattern": "^(?![/\\\\~])(?![A-Za-z]:)(?!.*\\.\\.)[^\\0]+$",
       "description": "Path relative to the data root"
+    },
+    "parent_capture": {
+      "type": "string",
+      "pattern": "^cap_[0-9A-Za-z]+$",
+      "description": "The capture this one extends with adaptive probes (same measurement, dev and test splits)"
+    },
+    "probes": {
+      "type": "array",
+      "description": "Adaptive probes added to the training split, in order",
+      "items": {
+        "type": "object",
+        "required": [
+          "signal_id",
+          "seconds",
+          "round",
+          "reason",
+          "row"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "signal_id": {
+            "type": "string"
+          },
+          "seconds": {
+            "type": "number",
+            "minimum": 0
+          },
+          "round": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "reason": {
+            "type": "string"
+          },
+          "row": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "excluded_families": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Training families left out of the dataset (ablations)"
     }
   }
 }

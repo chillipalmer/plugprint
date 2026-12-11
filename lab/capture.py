@@ -69,6 +69,8 @@ def run_capture(backend: RenderBackend, measure_cfg: MeasureConfig, dataset_cfg:
         "splits": data["splits"],
         "measurements": f"blobs/{sha[:2]}/{sha}.npz",
     }
+    if dataset_cfg.exclude_families:
+        cap["excluded_families"] = list(dataset_cfg.exclude_families)
     records.write_record(cap)
     return Capture(cap, m)
 

@@ -32,6 +32,9 @@ class DatasetConfig:
     #: largest peak level in the material; raised to +6 dBFS when the target
     #: passes the headroom check, so the fit sees the whole tested range
     max_peak_dbfs: float = 0.0
+    #: training families to leave out of train and dev (ablations); the test
+    #: split has its own families and never changes
+    exclude_families: tuple[str, ...] = ()
 
     @classmethod
     def preset(cls, name: str) -> "DatasetConfig":
@@ -94,6 +97,11 @@ def _segment_base(family, seconds, seed, split, idx, rng) -> Signal:
 
 def plan(split: str, cfg: DatasetConfig) -> list[Signal]:
     families = TEST_FAMILIES if split == "test" else TRAIN_FAMILIES
+    if split != "test" and cfg.exclude_families:
+        unknown = set(cfg.exclude_families) - set(TRAIN_FAMILIES)
+        if unknown:
+            raise ValueError(f"unknown training families {sorted(unknown)}")
+        families = [f for f in families if f not in cfg.exclude_families]
     total = {"train": cfg.train_s, "dev": cfg.dev_s, "test": cfg.test_s}[split]
     count = max(1, int(round(total / cfg.segment_s)))
     out = []
@@ -144,6 +152,10 @@ class DatasetView:
             raise ValueError("purpose must be 'fit' or 'validate'")
         self._splits = splits
         self.purpose = purpose
+
+    def probe_indices(self, split: str) -> list[int]:
+        """Positions of the adaptive probes in a split (lab.adaptive)."""
+        return [i for i, item in enumerate(self._splits.get(split, [])) if item["signal_id"].startswith("probe")]
 
     def pairs(self, split: str) -> list[tuple[np.ndarray, np.ndarray, int]]:
         if split == "test" and self.purpose != "validate":

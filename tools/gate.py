@@ -58,10 +58,14 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--only", nargs="*", help="benchmark ids (default: all)")
     ap.add_argument("--budget", type=float, default=7200.0, help="compute budget per benchmark, seconds")
     ap.add_argument("--fresh", action="store_true", help="ignore the previous summary")
+    ap.add_argument("--adaptive", action="store_true", help="probe and refit clones that miss")
+    ap.add_argument("--exclude-family", action="append", default=[], metavar="FAMILY",
+                    help="leave a training family out of every dataset (ablation)")
     args = ap.parse_args(argv)
 
     refs = args.only or api.available()
-    path = summary_path(args.preset)
+    tag = args.preset + ("_adaptive" if args.adaptive else "") + "".join(f"_no_{f}" for f in args.exclude_family)
+    path = summary_path(tag)
     done = {} if args.fresh else load(path)
     for ref in refs:
         if ref in done:
@@ -69,20 +73,23 @@ def main(argv: list[str] | None = None) -> int:
             continue
         t0 = time.monotonic()
         start = lambda m, ref=ref, t0=t0: print(f"  [{ref} {time.monotonic() - t0:7.0f}s] {m}", flush=True)
-        report = run("benchmark", ref, preset=args.preset, budget_s=args.budget, progress=start)
+        report = run("benchmark", ref, preset=args.preset, budget_s=args.budget, progress=start,
+                     adaptive=args.adaptive, exclude_families=tuple(args.exclude_family))
         done[ref] = {"outcome": report["verdict"]["outcome"], "accepted": accepted(ref, report),
                      "report_id": report["id"], "seconds": round(time.monotonic() - t0),
                      "reasons": report["verdict"]["reasons"][:6],
                      "grade": (report["metrics"].get("grade") or {}).get("name"),
                      "aliasing": (report["metrics"].get("oversampler") or {}),
                      "enhanced": {k: report["metrics"]["enhanced"][k] for k in ("outcome", "test_esr")}
-                     if report["metrics"].get("enhanced") else None}
+                     if report["metrics"].get("enhanced") else None,
+                     "adaptive": [{k: r.get(k) for k in ("round", "outcome", "test_esr", "probes")}
+                                  for r in report["metrics"].get("adaptive", [])] or None}
         save(path, done)
         print(f"{ref}: {done[ref]['outcome']} ({'accepted' if done[ref]['accepted'] else 'NOT accepted'}, "
               f"{done[ref]['seconds']} s)", flush=True)
 
     bad = [r for r in refs if not done[r]["accepted"]]
-    print(f"\ngate ({args.preset}): {len(refs) - len(bad)} of {len(refs)} accepted"
+    print(f"\ngate ({tag}): {len(refs) - len(bad)} of {len(refs)} accepted"
           + (f"; not accepted: {', '.join(bad)}" if bad else ""))
     return 1 if bad else 0
 

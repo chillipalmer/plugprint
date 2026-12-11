@@ -10,13 +10,21 @@ from ..measure import Measurement
 from .thresholds import CLONE
 
 
-def _check(name, value, limit, passed, core=False, note="", applicable=True, failing=None):
+def _check(name, value, limit, passed, core=False, note="", applicable=True, failing=None, conditions=None):
+    """A check row. `failing` is a description, or the failing (frequency,
+    level) conditions, which are then described and also kept as
+    `conditions` (adaptive experiments aim probes at them)."""
+    if isinstance(failing, list):
+        conditions, failing = failing, summarise_range(failing)
     row = {"name": name, "value": _num(value), "limit": limit, "passed": bool(passed), "core": core,
            "applicable": applicable}
     if note:
         row["note"] = note
     if failing:
         row["failing"] = failing
+    if conditions:
+        row["conditions"] = [[_num(float(f)) if isinstance(f, (int, float)) else f, _num(float(l))]
+                             for f, l in conditions]
     return row
 
 
@@ -74,9 +82,9 @@ def compare(target: Measurement, clone: Measurement, profile: dict, family: str,
         fail_deg += [(f, lvl) for f, d in zip(grid, ddeg) if d > t["phase_deg"]]
     rows.append(_check("magnitude_error_db", worst_db, t["magnitude_db"], not fail_db,
                        note="small signal (-48 dBFS)" if nonlinear else "all sweep levels",
-                       failing=summarise_range(fail_db)))
+                       failing=fail_db))
     rows.append(_check("phase_error_deg", worst_deg, t["phase_deg"], not fail_deg,
-                       failing=summarise_range(fail_deg)))
+                       failing=fail_deg))
 
     # Informational: rows are compared after each side's alignment is removed.
     rows.append(_check("alignment_samples", clone.align, target.align, True,
@@ -122,10 +130,10 @@ def compare(target: Measurement, clone: Measurement, profile: dict, family: str,
                 fail_thd.append(key)
     rows.append(_check("harmonics_db", h_db, t["harmonic_db"], not fail_h, applicable=nonlinear,
                        note=f"H2-H5 above {t['harmonic_floor_dbc']:.0f} dBc; phase limit {t['harmonic_deg']} deg, "
-                            f"worst {h_deg:.2f} deg", failing=summarise_range(fail_h)))
+                            f"worst {h_deg:.2f} deg", failing=fail_h))
     rows.append(_check("thd_db", thd, t["thd_db"], not fail_thd, applicable=nonlinear,
-                       failing=summarise_range(fail_thd)))
-    rows.append(_check("dc_offset_fs", dc, t["dc_fs"], not fail_dc, failing=summarise_range(fail_dc)))
+                       failing=fail_thd))
+    rows.append(_check("dc_offset_fs", dc, t["dc_fs"], not fail_dc, failing=fail_dc))
 
     # Intermodulation.
     imd = 0.0
@@ -141,7 +149,7 @@ def compare(target: Measurement, clone: Measurement, profile: dict, family: str,
                 if e > t["imd_db"]:
                     fail_imd.append((0.0, key[1]))
     rows.append(_check("intermodulation_db", imd, t["imd_db"], not fail_imd, applicable=nonlinear,
-                       failing=summarise_range(fail_imd).split(", ")[-1] if fail_imd else ""))
+                       failing=summarise_range(fail_imd).split(", ")[-1] if fail_imd else "", conditions=fail_imd))
 
     # Static transfer curve.
     tf = 0.0
@@ -155,7 +163,7 @@ def compare(target: Measurement, clone: Measurement, profile: dict, family: str,
             if e > t["transfer_fs"]:
                 fail_tf.append((50.0, lvl))
     rows.append(_check("transfer_curve_fs", tf, t["transfer_fs"], not fail_tf, applicable=nonlinear,
-                       failing=summarise_range(fail_tf)))
+                       failing=fail_tf))
 
     if aliasing_mode == "authentic":
         rows.append(_alias_match(target, clone, t))
@@ -180,7 +188,7 @@ def _alias_match(target, clone, t) -> dict:
         worst = max(worst, abs(a - b))
         if abs(a - b) > allow:
             fail.append(key)
-    return _check("aliasing_match_db", worst, allow, not fail, failing=summarise_range(fail),
+    return _check("aliasing_match_db", worst, allow, not fail, failing=fail,
                   note="authentic clone: alias products matched to the target's above "
                        f"{floor:.0f} dBc")
 
@@ -204,7 +212,7 @@ def _added_alias(target, clone, t, family) -> dict:
             fail_alias.append(key)
         elif tr["fold_db"] - cr["fold_db"] > allow:
             under.append(key)
-    return _check("added_aliasing_db", added, allow, not fail_alias, failing=summarise_range(fail_alias),
+    return _check("added_aliasing_db", added, allow, not fail_alias, failing=fail_alias,
                   note=(f"target aliasing under-reproduced {summarise_range(under)} (limitation)"
                         if under else ""))
 

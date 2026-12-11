@@ -100,6 +100,11 @@ def print_report(rep: dict) -> None:
         e = mt["enhanced"]
         print(f"  enhanced clone {e['model_id']}: {e['outcome']}, test ESR {e['test_esr']:.3g}, "
               f"grade {e['grade'] or 'none'} (report {e['report_id']})")
+    for r in mt.get("adaptive", []):
+        esr = r.get("test_esr")
+        print(f"  adaptive round {r['round']}: {r['outcome']}, test ESR "
+              f"{'n/a' if esr is None else format(esr, '.3g')}"
+              + (f", {r['probes']} probes" if r.get("probes") else "") + f" (capture {r['capture_id']})")
     g = mt.get("grade")
     if g:
         lim = ", ".join(f"{k} {val:.0e}" for k, val in g["limits"].items())
@@ -140,6 +145,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--budget", type=float, default=7200.0)
     p.add_argument("--grade", choices=["functional", "close", "transparent", "reference"],
                    help="keep refining past pass until this fidelity grade or the budget")
+    p.add_argument("--adaptive", action="store_true",
+                   help="when the clone misses, probe the target where it missed and fit again")
+    p.add_argument("--exclude-family", action="append", default=[], metavar="FAMILY",
+                   help="leave a training family out of the dataset (ablation)")
     _plugin_args(p)
 
     p = sub.add_parser("export", help="copy a model package out of the data root")
@@ -202,7 +211,7 @@ def main(argv: list[str] | None = None) -> int:
         from .pipeline import run
         kind, ref, backend = _backend(args)
         rep = run(kind, ref, preset=args.preset, budget_s=args.budget, progress=say, backend=backend,
-                  grade=args.grade)
+                  grade=args.grade, adaptive=args.adaptive, exclude_families=tuple(args.exclude_family))
         print_report(rep)
     elif args.cmd == "export":
         from .package import export_package

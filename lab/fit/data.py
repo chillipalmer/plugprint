@@ -7,9 +7,20 @@ from ..analysis.core import esr
 from ..dataset import DatasetView
 
 
+class Pairs(list):
+    """A list of (x, y, first) pairs that also says which of them are
+    adaptive probes (`probes`, indices), so chunk selection always takes some
+    of them: probes aim at conditions the loudest windows and random picks
+    would mostly miss."""
+
+    def __init__(self, items=(), probes=()):
+        super().__init__(items)
+        self.probes = list(probes)
+
+
 def aligned_pairs(view: DatasetView, split: str, model_latency: int):
     """(x, y, first_scored_sample) with y delayed by the model's internal latency."""
-    out = []
+    out = Pairs(probes=view.probe_indices(split))
     for x, y, warm in view.pairs(split):
         if model_latency:
             y = np.concatenate([np.zeros(model_latency), y[:-model_latency]])
@@ -31,7 +42,9 @@ def chunks(pairs, seconds: float, chunk_s: float, context: int, fs: int, seed: i
     rendered but not scored. Returns (x, y, mask) triples.
 
     Half the chunks are the loudest windows of all the material (scanned on a
-    half-chunk grid), so the fit sees the full level range; the rest are random. `rank` is "peak" or "rms": a
+    half-chunk grid), so the fit sees the full level range; when the pairs
+    hold adaptive probes, up to a third are probe windows, newest round first;
+    the rest are random. `rank` is "peak" or "rms": a
     stateful target's level detector responds to sustained level, which
     the peak alone does not find.
     """
@@ -63,9 +76,24 @@ def chunks(pairs, seconds: float, chunk_s: float, context: int, fs: int, seed: i
                 if all(c[2] != k or abs(c[3] - s0) >= n for *_, k, s0 in loud):
                     loud.append(c)
                     break
-    # Random half: anywhere in the material.
-    rest = []
-    for _ in range(count - len(loud)):
+    # Probe windows: round-robin over the probe pairs, newest first.
+    probe = []
+    idx = sorted(getattr(pairs, "probes", []), reverse=True)
+    if idx:
+        quota = max(1, count // 3)
+        # A probe shorter than a chunk after its warm-up gives one window
+        # that ends at its last sample.
+        starts = {}
+        for k in idx:
+            first, end = pairs[k][2], len(pairs[k][0]) - n
+            starts[k] = list(range(min(first, max(0, end)), max(first, end) + 1, n))
+        while len(probe) < quota and any(starts.values()):
+            for k in idx:
+                if starts[k] and len(probe) < quota:
+                    probe.append((0.0, 0.0, k, starts[k].pop(0)))
+    # Random rest: anywhere in the material.
+    rest = list(probe)
+    for _ in range(max(0, count - len(loud) - len(probe))):
         k = int(rng.integers(len(pairs)))
         x, _, first = pairs[k]
         hi = len(x) - n
@@ -74,6 +102,7 @@ def chunks(pairs, seconds: float, chunk_s: float, context: int, fs: int, seed: i
     out = []
     for *_, k, start in loud + rest:
         x, y, first = pairs[k]
+        start = min(start, max(0, len(x) - n))   # a short pair's window ends at its end
         a = max(0, start - context)
         xs, ys = x[a:start + n], y[a:start + n]
         mask = np.zeros(len(xs))

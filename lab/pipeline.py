@@ -5,12 +5,15 @@ import time
 
 from . import records
 from .capture import Capture, load_capture, run_capture
+from dataclasses import replace
+
+from . import adaptive as adaptive_mod
 from .dataset import DatasetConfig
 from .fit import checkpoint
 from .fit.refine import refine
 from .measure import MeasureConfig
 from .models.dsp import OVERSAMPLE
-from .package import save_package
+from .package import load_package, save_package
 from .render import open_backend
 from .validate.run import profile_verdict, validate
 
@@ -71,27 +74,37 @@ def enhanced_variant(model):
 
 
 def run(kind: str, ref: str, preset: str = "full", budget_s: float = 7200.0, progress=None,
-        resume: bool = True, backend=None, grade: str | None = None) -> dict:
+        resume: bool = True, backend=None, grade: str | None = None, adaptive: bool = False,
+        exclude_families: tuple[str, ...] = ()) -> dict:
     """With `resume`, a run of the same target and preset that was stopped
     part way (by the same code version) reuses its capture and continues
     fitting after its last finished round. Pass `backend` to render through
     an already configured backend (a plugin at fixed settings) instead of
-    opening one by kind and ref."""
+    opening one by kind and ref. With `adaptive`, a clone that is not a pass
+    gets up to three rounds of probes aimed at its misses (lab.adaptive).
+    `exclude_families` leaves training families out (ablations)."""
     t0 = time.monotonic()
     backend = backend if backend is not None else open_backend(kind, ref)
-    key = f"run_{kind}_{ref}_{preset}"
+    key = f"run_{kind}_{ref}_{preset}" + ("_no_" + "_".join(exclude_families) if exclude_families else "")
     state = checkpoint.load(key) if resume else None
     if state:
         capture = load_capture(state["capture_id"])
         if progress:
             progress(f"resuming with capture {state['capture_id']}")
     else:
-        capture = run_capture(backend, MeasureConfig.preset(preset), DatasetConfig.preset(preset),
-                              progress=progress)
+        dcfg = replace(DatasetConfig.preset(preset), exclude_families=tuple(exclude_families))
+        capture = run_capture(backend, MeasureConfig.preset(preset), dcfg, progress=progress)
         if resume:
             checkpoint.save(key, {"capture_id": capture.record["id"]})
-    report = fit_and_validate(capture, budget_s=budget_s - (time.monotonic() - t0), quick=preset == "quick",
-                              progress=progress, resume=resume, grade=grade)
+    share = 1.0 - adaptive_mod.EXTRA_SHARE if adaptive else 1.0
+    report = fit_and_validate(capture, budget_s=share * (budget_s - (time.monotonic() - t0)),
+                              quick=preset == "quick", progress=progress, resume=resume, grade=grade)
+    if adaptive and report["verdict"]["outcome"] != "pass" and report.get("model_id"):
+        def refit(cap, seconds):
+            return fit_and_validate(cap, budget_s=seconds, quick=preset == "quick", progress=progress,
+                                    resume=resume, grade=grade)
+        report = adaptive_mod.run_adaptive(capture, backend, report, lambda r: load_package(r["model_id"])[1],
+                                           refit, budget_s=budget_s - (time.monotonic() - t0), progress=progress)
     checkpoint.clear(key)
     return report
 

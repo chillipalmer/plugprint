@@ -155,6 +155,38 @@ their iterations, and level-dependent fits stop their detector polishes and
 keep the best point so far. When a family stalls and the schedule holds
 another family, the next family is tried before the run stops.
 
+## Adaptive experiments
+
+`plugprint run TARGET --adaptive` (and `tools/gate.py --adaptive`) gives a
+clone that is not a pass up to three rounds of probes aimed at its misses.
+Each failing check row keeps the (frequency, level) conditions it failed at,
+and the dev split's worst segments name the material the model handles
+worst. Both map to probes:
+
+| Miss | Probe |
+|---|---|
+| transfer curve, harmonics, THD | steady tones in 1 dB steps around the failing levels |
+| harmonics, DC | asymmetric tones (a fundamental plus its second harmonic) |
+| frequency response below 200 Hz | long low tones at three levels |
+| dynamics | loud-to-quiet tone steps |
+| intermodulation | two-tone sets at the failing levels |
+| aliasing (authentic match or added) | steady tones at the failing frequencies, in 1 dB steps around the failing levels |
+| worst dev segments | more of the same family with new seeds |
+
+Probes are rendered through the target with the dataset's warm-up and
+alignment and added to the training split only, in a new capture record that
+names its parent and lists every probe with its round, reason and the row it
+aims at. The dev and test splits are copied unchanged (the run checks the
+test split is identical) and the measurement is shared. Probes stay below
+full scale unless the target passed the headroom check. A run renders at
+most 20% of the original dataset's length in probes, shared across the
+rounds and between the failing rows, and the first fit gets 80% of the
+compute budget. The report kept is the best one by verdict, then test ESR,
+and its metrics list every round.
+
+`--exclude-family FAMILY` leaves a training family out of the train and dev
+splits, for ablations (the test split never changes).
+
 ## Gate
 
 `python3 tools/gate.py` runs every benchmark at the full preset and checks

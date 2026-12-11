@@ -38,6 +38,19 @@ if(NOT VST3_SDK_DIR)
     set(VST3_SDK_DIR ${vst3sdk_SOURCE_DIR})
 endif()
 
+# On a Mac with only the Command Line Tools (no Xcode app), `xcodebuild`
+# fails and the SDK's platform check stops. The check only needs a version
+# number, so give it one; the compilers and macOS SDK come from the tools.
+if(APPLE AND NOT CMAKE_GENERATOR STREQUAL "Xcode" AND NOT DEFINED ENV{XCODE_VERSION})
+    execute_process(COMMAND xcodebuild -version RESULT_VARIABLE plugprint_xcodebuild_rc
+                    OUTPUT_QUIET ERROR_QUIET)
+    if(NOT plugprint_xcodebuild_rc EQUAL 0)
+        set(ENV{XCODE_VERSION} "16.0")
+        set(XCODE_VERSION "16.0")
+        message(STATUS "No Xcode app found; building with the Command Line Tools")
+    endif()
+endif()
+
 list(APPEND CMAKE_MODULE_PATH "${VST3_SDK_DIR}/cmake/modules")
 include(SMTG_VST3_SDK)
 

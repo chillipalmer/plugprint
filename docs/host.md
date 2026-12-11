@@ -13,6 +13,9 @@ cmake -S host -B host/build -DCMAKE_BUILD_TYPE=Release
 cmake --build host/build -j
 ```
 
+On macOS the Command Line Tools are enough (`xcode-select --install`), plus
+CMake and Python 3.11 or newer. The full Xcode app is not needed.
+
 The plugin SDK is fetched at configure time (pinned release) unless
 `-DVST3_SDK_DIR=<checkout>` names a local copy. Nothing is installed outside
 the build tree. The build also makes the self-test plugin and writes its

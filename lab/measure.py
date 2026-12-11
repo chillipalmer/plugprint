@@ -72,6 +72,27 @@ def alignment(onset: int, reported: int | None) -> int:
     return max(0, min(int(onset), max(rep, int(onset) - ALIGN_GUARD)))
 
 
+PRE_RING_WINDOW = 128     # samples searched before the alignment for early energy
+PRE_RING_ENERGY = 1e-9    # energy (fraction of the whole response) allowed to fall before it
+
+
+def pre_ring_start(h: np.ndarray, align: int) -> int:
+    """Move the alignment earlier when the impulse response carries energy
+    before it, as linear-phase and oversampling filters do (pre-ringing). A
+    causal model aligned after that energy cannot reproduce it, which sets an
+    error floor no model size removes. Only the PRE_RING_WINDOW samples before
+    the alignment are searched, far closer than any distortion image a sweep
+    puts before the response."""
+    h = np.asarray(h, np.float64)
+    total = float(np.sum(h ** 2))
+    start = max(0, int(align) - PRE_RING_WINDOW)
+    if total <= 0.0 or align <= 0:
+        return int(align)
+    early = np.cumsum(h[start:int(align)] ** 2)
+    over = np.flatnonzero(early > PRE_RING_ENERGY * total)
+    return int(start + over[0]) if len(over) else int(align)
+
+
 @dataclass
 class Measurement:
     """Everything one measurement run produced, ready for taxonomy and validation.

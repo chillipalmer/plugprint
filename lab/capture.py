@@ -5,7 +5,7 @@ from dataclasses import dataclass, replace
 
 from . import records
 from .dataset import DatasetConfig, render_dataset
-from .measure import MeasureConfig, Measurement, from_arrays, measure, to_arrays
+from .measure import MeasureConfig, Measurement, from_arrays, measure, pre_ring_start, to_arrays
 from .render import RenderBackend
 from .taxonomy import behaviour_profile
 
@@ -20,6 +20,17 @@ def run_capture(backend: RenderBackend, measure_cfg: MeasureConfig, dataset_cfg:
                 progress=None) -> Capture:
     m = measure(backend, measure_cfg, progress=progress)
     profile = behaviour_profile(m)
+    if profile["linear"]:
+        # A linear clone is held to a tight error limit, so the fit must start
+        # early enough to include any energy the target puts out before its
+        # alignment point (pre-ringing). Nonlinear targets keep the alignment.
+        early = pre_ring_start(m.sweeps[-18.0], m.align)
+        if early != m.align:
+            m.alignment = early
+            m.checks["latency"]["alignment_samples"] = early
+            for rec in m.experiments:
+                rec["render"]["alignment_samples"] = early
+            profile["latency_samples"] = early
     if m.headroom_ok and dataset_cfg.max_peak_dbfs < 6.0:
         dataset_cfg = replace(dataset_cfg, max_peak_dbfs=6.0)
     data = render_dataset(backend, dataset_cfg, m.align, progress=progress)

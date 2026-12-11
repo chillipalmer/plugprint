@@ -68,7 +68,11 @@ and dtype, and the sample rate. Nothing is deserialised as code. Packages of
 third-party captures cannot be exported without a per-file override. The manifest
 declares `latency_samples` (what a host compensates) and
 `extra_delay_samples` (plain delay the clone adds so an effect's own delay
-survives cloning). The manifest's `max_input_peak` is 2.0 (+6 dBFS) when the target had headroom
+survives cloning). For a linear target the fit starts up to 128 samples
+before the alignment point when the impulse response has energy there (more
+than 1e-9 of the total), as linear-phase and oversampling filters do; a causal
+model aligned later cannot reproduce it, and the clone's declared latency
+grows by the same amount. The manifest's `max_input_peak` is 2.0 (+6 dBFS) when the target had headroom
 for the +6 dBFS measurements and training material, otherwise 1.0.
 
 ## Validation and verdicts

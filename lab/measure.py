@@ -170,7 +170,9 @@ class Runner:
                            "channels_out": 1, "reported_latency_samples": self.reported_latency,
                            "measured_latency_samples": latency, "alignment_samples": align},
                 "state": {"initial": "fresh", "reset_procedure": "new_instance",
-                          "warmup_seconds": self.cfg.warmup_s, "preconditioning_signal": None},
+                          "warmup_seconds": self.cfg.warmup_s,
+                          "preconditioning_signal": (f"silence_{settle:g}s" if (settle := getattr(
+                              self.backend, "settle_s", 0.0)) else None)},
                 "signals": sigs,
                 "integrity": {"non_finite_samples": self.integrity["non_finite_samples"],
                               "peak_output_dbfs": round(A.db(self.integrity["peak"]).item(), 3),

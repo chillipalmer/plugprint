@@ -167,6 +167,13 @@ class PluginInstance:
         self.tail = int(info["tail"])
         self.reported_latency = int(self.worker.request({"cmd": "latency"})["latency"])
         self.lr_max_diff = 0.0
+        # Plugins often glide to new parameter values over the first moments
+        # after they start. Let that finish on silence before any signal, so
+        # the glide is not mistaken for the effect changing over time.
+        settle = int(round(backend.settle_s * sample_rate))
+        if settle > 0:
+            self.process_block(np.zeros(settle, np.float32))
+            self.lr_max_diff = 0.0
 
     def process_block(self, block: np.ndarray) -> np.ndarray:
         x = np.ascontiguousarray(block, dtype="<f4").reshape(-1)
@@ -204,7 +211,8 @@ class PluginBackend:
     """A plugin effect class at fixed settings.
 
     `state` (from PluginInstance.get_state) and `params` (id -> normalised
-    value) are applied to every fresh instance, in that order.
+    value) are applied to every fresh instance, in that order, followed by
+    `settle_s` seconds of silence whose output is discarded.
     """
     target: TargetRef
     bundle: Path
@@ -214,6 +222,7 @@ class PluginBackend:
     channels: str = "auto"
     max_block: int = 4096
     timeout_s: float = 30.0
+    settle_s: float = 0.5      # silence rendered and discarded after settings are applied
 
     def new_instance(self, sample_rate: int) -> PluginInstance:
         return PluginInstance(self, sample_rate)

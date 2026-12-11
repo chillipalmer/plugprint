@@ -7,6 +7,7 @@
 | FIR | profile is linear | one least-squares FIR, length from the measured memory |
 | Wiener-Hammerstein | nonlinear, static or short memory | per branch: FIR, cubic spline curve at 16x oversampling, FIR; one or two branches |
 | Level-dependent curve | nonlinear with long memory | peak or RMS level detector with attack and release, then a cubic spline surface F(x, level) = x * S(x, level) + D(level); optionally 16x oversampled |
+| Lookahead gain | long memory, and gain moves before the step that causes it | peak level over a window, a spline static gain in level, attack and release smoothing of the gain itself, applied to the input delayed by the lookahead |
 | Recurrent | long memory that the level-dependent curve does not describe | GRU cell with a linear readout and a direct gain |
 
 The 16x oversampler is four linear-phase half-band stages with at least 120 dB
@@ -56,6 +57,27 @@ better (a target that does not band-limit its output). A second round keeps
 the detector and fits a gain that depends on level only, as a compressor's
 does; its level knots can gather into a corner at a searched knee position,
 so a hard knee fits without ringing either side of it.
+
+The measurement steps a -30 dBFS tone to 0 dBFS and records how many
+samples before the step the aligned output already departs from the quiet
+tone (`checks.lookahead`). Four samples or more is reported as the
+profile's `lookahead_samples`, and the lookahead gain family is tried before
+the level-dependent curve. Shorter leads come from linear-phase filters
+ringing ahead of a loud step's harmonics. The family runs at the base rate,
+as lookahead limiters usually do. Its fit scores each lookahead and peak
+window by the exact least-squares static gain, then searches attack and
+release: for fixed smoothing times the output is linear in the static
+gain's coefficients once it is known which samples are attack and which
+release, so each score alternates least squares with recomputing that
+pattern. A slow attack over a long window looks like a fast one over the
+right window, so a coarse smoothing grid is tried at several likely
+lookaheads before the fine search. On the full training set the static
+gain is then solved as a linear gain and held in dB, each with and without
+a hard corner at its knee (in dB a limiter's or compressor's knee is a
+corner between straight lines, which a cubic with a triple knot represents
+exactly); the smoothing times are polished with the best of them, and
+lookaheads within two samples are checked again. The clone's latency is
+its lookahead, which matches the latency such a target reports.
 
 Each Wiener-Hammerstein round then alternates exact least squares for the
 curve and post filter with L-BFGS on the pre filter.

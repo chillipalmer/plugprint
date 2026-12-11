@@ -96,7 +96,7 @@ B14:
   version: "1"
   reported_latency: 64   # the lookahead is genuine latency and is reported
   truth: {latency: 64, linear: false, memory: long, deterministic: true, time_invariant: true,
-          family: nonlinear, verdict: [pass, pass_with_limits]}
+          family: nonlinear, verdict: [pass]}
 N01:
   name: Unseeded noise
   version: "1"

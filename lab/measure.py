@@ -325,6 +325,9 @@ def measure(backend: RenderBackend, cfg: MeasureConfig | None = None, *, store_a
             "down": A.step_timing(gain, 3 * seg, fs, seg - win),
         }
 
+    say("lookahead")
+    m.checks["lookahead"] = lookahead_check(runner, m, cfg)
+
     say("history and time invariance")
     probe = int(cfg.history_probe_s * fs)
     quiet = generate("hist_quiet", "level_steps", {"freq": 1000.0, "levels_dbfs": [-200.0, -18.0],
@@ -365,6 +368,46 @@ def measure(backend: RenderBackend, cfg: MeasureConfig | None = None, *, store_a
     for rec in m.experiments:
         rec["integrity"]["repeat_null_db"] = None if math.isinf(m.floor_db) else round(m.floor_db, 2)
     return m
+
+
+LOOKAHEAD_SEGMENT_S = 0.25
+LOOKAHEAD_TAPS = 32
+LOOKAHEAD_DEV = 0.06      # about 0.5 dB of the quiet tone's amplitude
+
+
+def lookahead_check(runner: Runner, m: Measurement, cfg: MeasureConfig) -> dict:
+    """How many samples before a loud step the output already departs from
+    the quiet tone (after alignment): gain moving before its cause, as a
+    lookahead limiter's does.
+
+    A -30 dBFS tone steps to 0 dBFS. A short FIR fitted to the settled quiet
+    part predicts the output had the step not come; the lead is how far
+    ahead of the step the output leaves that prediction by more than about
+    0.5 dB of the quiet amplitude."""
+    fs = cfg.sample_rate
+    seg = int(LOOKAHEAD_SEGMENT_S * fs)
+    sig = generate("lookahead_step", "level_steps",
+                   {"freq": cfg.dyn_freq, "levels_dbfs": [-30.0, -30.0, 0.0], "segment_s": LOOKAHEAD_SEGMENT_S})
+    align = m.align
+    y = runner.run(sig, tail=align, purpose="lookahead")[align:align + len(sig.samples)].astype(np.float64)
+    x = sig.samples.astype(np.float64)
+    step = 2 * seg
+    # The fit window ends well before the step, so a lead of up to `guard`
+    # samples is not fitted as part of the tone.
+    guard = seg // 2
+    a, b = seg, step - guard
+    X = np.stack([x[a - k:b - k] for k in range(LOOKAHEAD_TAPS)], axis=1)
+    h, *_ = np.linalg.lstsq(X, y[a:b], rcond=None)
+    pred = np.convolve(x, h)[:len(x)]
+    amp = float(np.sqrt(2.0 * np.mean(y[a:b] ** 2)))
+    dev = np.abs(y - pred)
+    lim = LOOKAHEAD_DEV * amp
+    fit_dev = float(np.max(dev[a:b])) if amp > 0 else 0.0
+    if amp <= 0 or fit_dev > lim:
+        return {"lead_samples": 0, "quiet_amplitude": amp, "fit_deviation": fit_dev, "reliable": False}
+    out = np.flatnonzero(dev[b:step] > lim)
+    lead = int(step - (b + out[0])) if len(out) else 0
+    return {"lead_samples": lead, "quiet_amplitude": amp, "fit_deviation": fit_dev, "reliable": True}
 
 
 def repeat_floor(runner: Runner) -> float:

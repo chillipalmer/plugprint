@@ -40,7 +40,10 @@ different experiment, recorded as such.
    and 0 dBFS; products up to fifth order.
 7. **Dynamics and history**: ±12 and ±24 dB level steps of a 1 kHz sine give
    gain trajectories and time constants. A −18 dBFS probe after silence and
-   after 0 dBFS reveals history dependence.
+   after 0 dBFS reveals history dependence. A −30 dBFS tone stepping to
+   0 dBFS shows lookahead: a short FIR fitted to the settled quiet part
+   predicts the aligned output, and the lead is how many samples before the
+   step the output leaves that prediction by more than about 0.5 dB.
 8. **Repeatability floor**: every signal above is rendered again from fresh
    instances; the worst null between repeats is the floor.
 9. **Rate, block and time checks**: repeat sweeps and tones at 96 kHz and at a
@@ -69,3 +72,4 @@ repeatability floor allows.
 | memory: short | otherwise |
 | rate-dependent | 96 kHz response differs by more than 0.05 dB, or harmonics by more than 0.1 dB |
 | block-size dependent | 64-sample block null above −120 dB (or floor + 6 dB) |
+| lookahead | output departs from the quiet tone 4 or more samples before a loud step (`lookahead_samples`) |

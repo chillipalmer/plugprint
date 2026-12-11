@@ -17,6 +17,7 @@ from . import recurrent as rec
 from .data import aligned_pairs, dev_esr
 from .linear import fit_fir, taps_for
 from .dynamic import DynConfig, fit_dynamic
+from .lookahead import LookaheadConfig, fit_lookahead
 from .wh import WHConfig, fit_wh
 
 
@@ -88,14 +89,23 @@ def schedule(profile: dict, fs: int, quick: bool = False, zero_dc: bool = False,
         return [("fir", {"taps": t}) for t in (base, min(base * 2, 1 << 15), min(base * 4, 1 << 15))]
     if profile["memory"] == "long":
         secs = 6.0 if quick else 16.0
-        # The second round keeps the first round's detector and tries a gain
-        # that depends on level only (a compressor): fewer unknowns, no
-        # ripple along the input.
-        rounds = [("dynamic_curve", DynConfig(input_coefs=24, level_coefs=16, fit_seconds=secs, symmetric=symmetric)),
-                  ("dynamic_curve", DynConfig(input_coefs=8, level_coefs=24, fit_seconds=secs, seed=1,
-                                              gain_only=True)),
-                  ("dynamic_curve", DynConfig(input_coefs=32, level_coefs=24, fit_seconds=secs, seed=2,
-                                              symmetric=symmetric))]
+        rounds = []
+        lead = int(profile.get("lookahead_samples", 0))
+        if lead > 0:
+            # Gain moves before its cause: only a model that sees the input
+            # ahead of the audio it scales can do that.
+            rounds = [("lookahead_gain", LookaheadConfig(level_coefs=24, fit_seconds=secs, lookahead_hint=lead,
+                                                         max_lookahead=max(512, 2 * lead))),
+                      ("lookahead_gain", LookaheadConfig(level_coefs=32, fit_seconds=secs, seed=1,
+                                                         lookahead_hint=lead, max_lookahead=max(512, 2 * lead)))]
+        # The second level-dependent round keeps the first round's detector
+        # and tries a gain that depends on level only (a compressor): fewer
+        # unknowns, no ripple along the input.
+        rounds += [("dynamic_curve", DynConfig(input_coefs=24, level_coefs=16, fit_seconds=secs, symmetric=symmetric)),
+                   ("dynamic_curve", DynConfig(input_coefs=8, level_coefs=24, fit_seconds=secs, seed=1,
+                                               gain_only=True)),
+                   ("dynamic_curve", DynConfig(input_coefs=32, level_coefs=24, fit_seconds=secs, seed=2,
+                                               symmetric=symmetric))]
         if rec.available():
             # The general recurrent model is the fallback when the level-
             # dependent curve does not describe the target.
@@ -202,6 +212,10 @@ def refine(capture: Capture, budget_s: float = 7200.0, quick: bool = False, prog
             prev = best[1] if best and best[1].family == "recurrent" and best[1].hidden == cfg.hidden else None
             model = rec.fit_recurrent(train, fs, replace(cfg, time_limit_s=max(1.0, left * 0.8)),
                                       init=prev, progress=say)
+        elif family == "lookahead_gain":
+            prev = best[1] if best and best[1].family == "lookahead_gain" else None
+            model = fit_lookahead(train, fs, replace(cfg, time_limit_s=max(1.0, left * 0.8)), progress=say,
+                                  start=prev)
         elif family == "dynamic_curve":
             prev = best[1] if best and best[1].family == "dynamic_curve" else None
             model = fit_dynamic(train, fs, replace(cfg, time_limit_s=max(1.0, left * 0.8)), progress=say,
@@ -219,7 +233,8 @@ def refine(capture: Capture, budget_s: float = 7200.0, quick: bool = False, prog
         history.append(best[0])
         if resume:
             keep(i)
-        structure = {"wiener_hammerstein": STRUCTURE_ESR, "dynamic_curve": DYNAMIC_STRUCTURE_ESR}
+        structure = {"wiener_hammerstein": STRUCTURE_ESR, "dynamic_curve": DYNAMIC_STRUCTURE_ESR,
+                     "lookahead_gain": DYNAMIC_STRUCTURE_ESR}
         goal = (min(MARGIN * target, structure[family]) if family in structure
                 else MARGIN * target)
         if best[0] <= goal:

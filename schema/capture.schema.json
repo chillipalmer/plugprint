@@ -160,6 +160,10 @@
           "type": "integer",
           "minimum": 0
         },
+        "lookahead_samples": {
+          "type": "integer",
+          "minimum": 0
+        },
         "headroom_ok": {
           "type": "boolean"
         },

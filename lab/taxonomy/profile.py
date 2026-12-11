@@ -36,6 +36,16 @@ def _floor_margin(floor_db: float, minimum: float) -> float:
     return max(minimum, floor_db + 6.0) if math.isfinite(floor_db) else minimum
 
 
+# Leads shorter than this come from linear-phase filters ringing ahead of a
+# loud step's harmonics, not from a level detector that looks ahead.
+MIN_LOOKAHEAD_SAMPLES = 4
+
+
+def _lookahead(m: Measurement) -> int:
+    lead = int(m.checks.get("lookahead", {}).get("lead_samples", 0))
+    return lead if lead >= MIN_LOOKAHEAD_SAMPLES else 0
+
+
 def behaviour_profile(m: Measurement, tol: dict | None = None) -> dict:
     t = {**TOLERANCES, **(tol or {})}
     fs = m.config.sample_rate
@@ -113,6 +123,7 @@ def behaviour_profile(m: Measurement, tol: dict | None = None) -> dict:
         "block_size_dependent": bool(block_dependent),
         "repeatability_floor_db": _finite(m.floor_db),
         "latency_samples": int(m.align),
+        "lookahead_samples": _lookahead(m),
         "reported_latency_samples": m.reported_latency,
         "onset_samples": int(m.latency),
         "effect_delay_samples": int(m.effect_delay),

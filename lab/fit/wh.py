@@ -30,6 +30,8 @@ class WHConfig:
     iterations: int = 30
     seed: int = 0
     oversampling: int = dsp.OVERSAMPLE
+    #: oversampler filter (see dsp.make_spec); None is the clean half-band cascade
+    os_filter: dict | None = None
     #: weight the loss by 1 / local level so quiet passages are fitted too
     balance: bool = False
     #: "split" tries every allocation of the best linear approximation's poles
@@ -351,7 +353,7 @@ def fit_wh(train_pairs, sample_rate: int, cfg: WHConfig, progress=None, linear_i
 
     t_start = time.monotonic()
     say = progress or (lambda msg: None)
-    spec = dsp.OversamplerSpec(sample_rate, cfg.oversampling)
+    spec = dsp.make_spec(sample_rate, cfg.oversampling, cfg.os_filter)
     context = cfg.a_taps + cfg.b_taps + 4 * spec.latency
     # Rank by RMS as well as peak: sustained loud tones are what drive a
     # resonant pre filter to the curve's full range.
@@ -495,7 +497,7 @@ def fit_wh(train_pairs, sample_rate: int, cfg: WHConfig, progress=None, linear_i
     if cfg.adapt_knots:
         best = _try_corners(best, branches, data, spec, solve_linear_parts, say)
     params = [{"a": a, "coef": c, "r": r, "b": b, "knots": u} for a, c, r, b, u in best[1]]
-    return WHModel(sample_rate, params, cfg.oversampling)
+    return WHModel(sample_rate, params, cfg.oversampling, cfg.os_filter)
 
 
 def _try_corners(best, branches, data, spec, solve_linear_parts, say):

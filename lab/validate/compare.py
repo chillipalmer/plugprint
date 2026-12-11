@@ -49,7 +49,11 @@ def _hz(f):
     return f"{f / 1000:.3g} kHz" if f >= 1000 else f"{f:.3g} Hz"
 
 
-def compare(target: Measurement, clone: Measurement, profile: dict, family: str) -> list[dict]:
+def compare(target: Measurement, clone: Measurement, profile: dict, family: str,
+            aliasing_mode: str = "enhanced") -> list[dict]:
+    """Rows comparing a clone's measurement with its target's. An authentic
+    clone must match the target's alias products; an enhanced one may only
+    stay below them (or below the floor)."""
     t = CLONE
     rows = []
     fs = target.config.sample_rate
@@ -153,7 +157,36 @@ def compare(target: Measurement, clone: Measurement, profile: dict, family: str)
     rows.append(_check("transfer_curve_fs", tf, t["transfer_fs"], not fail_tf, applicable=nonlinear,
                        failing=summarise_range(fail_tf)))
 
-    # Added aliasing; under-reproduction is a limitation only.
+    if aliasing_mode == "authentic":
+        rows.append(_alias_match(target, clone, t))
+    else:
+        rows.append(_added_alias(target, clone, t, family))
+    rows.append(_dynamics(target, clone, profile, t))
+    return rows
+
+
+def _alias_match(target, clone, t) -> dict:
+    """Authentic clones: folded products within aliasing_match_db of the
+    target's wherever either is above the floor."""
+    floor, allow = t["aliasing_floor_dbc"], t["aliasing_match_db"]
+    worst, fail = 0.0, []
+    for key, tr in target.tones.items():
+        cr = clone.tones.get(key)
+        if cr is None:
+            continue
+        a, b = max(tr["fold_db"], floor), max(cr["fold_db"], floor)
+        if a <= floor and b <= floor:
+            continue
+        worst = max(worst, abs(a - b))
+        if abs(a - b) > allow:
+            fail.append(key)
+    return _check("aliasing_match_db", worst, allow, not fail, failing=summarise_range(fail),
+                  note="authentic clone: alias products matched to the target's above "
+                       f"{floor:.0f} dBc")
+
+
+def _added_alias(target, clone, t, family) -> dict:
+    """Enhanced clones: added aliasing; under-reproduction is a limitation only."""
     allow = t["aliasing_db"][family]
     added = 0.0
     fail_alias, under = [], []
@@ -171,11 +204,12 @@ def compare(target: Measurement, clone: Measurement, profile: dict, family: str)
             fail_alias.append(key)
         elif tr["fold_db"] - cr["fold_db"] > allow:
             under.append(key)
-    rows.append(_check("added_aliasing_db", added, allow, not fail_alias, failing=summarise_range(fail_alias),
-                       note=(f"target aliasing under-reproduced {summarise_range(under)} (limitation)"
-                             if under else "")))
+    return _check("added_aliasing_db", added, allow, not fail_alias, failing=summarise_range(fail_alias),
+                  note=(f"target aliasing under-reproduced {summarise_range(under)} (limitation)"
+                        if under else ""))
 
-    # Dynamics.
+
+def _dynamics(target, clone, profile, t) -> dict:
     dyn_applicable = profile.get("memory") == "long"
     tau_err = gain_err = 0.0
     fail_dyn = []
@@ -194,7 +228,6 @@ def compare(target: Measurement, clone: Measurement, profile: dict, family: str)
                         fail_dyn.append(f"{name} {edge}")
                 if abs(ce["change_db"] - te["change_db"]) > t["dynamics_gain_db"]:
                     fail_dyn.append(f"{name} {edge} gain")
-    rows.append(_check("dynamics_timing_rel", tau_err, t["dynamics_tau_rel"], not fail_dyn,
-                       applicable=dyn_applicable, note=f"gain change error {gain_err:.3f} dB",
-                       failing=", ".join(sorted(set(fail_dyn)))))
-    return rows
+    return _check("dynamics_timing_rel", tau_err, t["dynamics_tau_rel"], not fail_dyn,
+                  applicable=dyn_applicable, note=f"gain change error {gain_err:.3f} dB",
+                  failing=", ".join(sorted(set(fail_dyn))))

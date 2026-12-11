@@ -10,10 +10,11 @@ from dataclasses import dataclass, field, replace
 
 from ..capture import Capture
 from ..dataset import DatasetView
-from ..models.dsp import OversamplerSpec
+from ..models.dsp import OVERSAMPLE, make_spec
 from ..validate import grades
 from ..validate.thresholds import CLONE, VERDICT
 from . import checkpoint
+from . import aliasing
 from . import recurrent as rec
 from .data import aligned_pairs, dev_esr
 from .linear import fit_fir, taps_for
@@ -46,6 +47,8 @@ class FitResult:
     stalled: bool = False
     stop_reason: str = ""
     seconds: float = 0.0
+    #: the oversampler chosen to copy the target's aliasing
+    authentic: dict | None = None
 
 
 def blocks_dc(measurement, even_floor: float = 1e-3, ratio: float = 0.01) -> bool:
@@ -131,9 +134,32 @@ def schedule(profile: dict, fs: int, quick: bool = False, zero_dc: bool = False,
 
 
 def _latency(family: str, cfg, fs: int) -> int:
-    if family in ("wiener_hammerstein", "dynamic_curve") and cfg.oversampling > 1:
-        return OversamplerSpec(fs, cfg.oversampling).latency
+    if family in ("wiener_hammerstein", "dynamic_curve"):
+        return make_spec(fs, cfg.oversampling, cfg.os_filter).latency
     return 0
+
+
+VARIANT_FAMILIES = ("wiener_hammerstein", "dynamic_curve")
+
+
+def _refit_authentic(rounds: list, authentic: dict) -> None:
+    """When the target's aliasing calls for another oversampler, refit the
+    round that chose it through that oversampler, and run every later
+    round of the same families through it too (in place)."""
+    if (authentic["oversampling"], authentic["os_filter"]) == (OVERSAMPLE, None):
+        return
+    at = authentic["after_round"]
+    if len(rounds) > at and rounds[at][1] is not None and getattr(rounds[at][1], "_authentic", False):
+        return                                           # already rebuilt (resume)
+
+    def swap(family, cfg):
+        if family not in VARIANT_FAMILIES:
+            return family, cfg
+        new = replace(cfg, oversampling=authentic["oversampling"], os_filter=authentic["os_filter"])
+        object.__setattr__(new, "_authentic", True)
+        return family, new
+
+    rounds[at:] = [swap(*rounds[at - 1])] + [swap(f, c) for f, c in rounds[at:]]
 
 
 def refine(capture: Capture, budget_s: float = 7200.0, quick: bool = False, progress=None,
@@ -180,8 +206,11 @@ def refine(capture: Capture, budget_s: float = 7200.0, quick: bool = False, prog
                               "round_times": round_times, "done": i, "elapsed": time.monotonic() - t0,
                               "finished": finished, "stop_reason": result.stop_reason,
                               "budget_exhausted": result.budget_exhausted, "stalled": result.stalled,
-                              "skip_family": skip_family, "stall_from": stall_from})
+                              "skip_family": skip_family, "stall_from": stall_from, "authentic": authentic})
 
+    authentic = state.get("authentic") if state else None
+    if authentic:
+        _refit_authentic(rounds, authentic)
     skip_family = state.get("skip_family") if state else None
     stall_from = int(state.get("stall_from", 0)) if state else 0
     for i, (family, cfg) in enumerate(rounds, 1):
@@ -224,6 +253,9 @@ def refine(capture: Capture, budget_s: float = 7200.0, quick: bool = False, prog
                                   start=prev)
         elif family == "dynamic_curve":
             prev = best[1] if best and best[1].family == "dynamic_curve" else None
+            if prev is not None and prev.os_filter is not None:
+                # An authentic variant: start from the parts as fitted.
+                prev = getattr(prev, "clean", None) or prev.variant(cfg.oversampling, None)
             model = fit_dynamic(train, fs, replace(cfg, time_limit_s=max(1.0, left * 0.8)), progress=say,
                                 start=prev)
         else:
@@ -232,6 +264,22 @@ def refine(capture: Capture, budget_s: float = 7200.0, quick: bool = False, prog
         if model.latency != _latency(family, cfg, fs):
             dev = split_pairs(model.latency)[1]      # the fit chose another rate
         score = dev_esr(model, dev)
+        if aliasing.supports_variants(model):
+            # Authentic aliasing: play the fitted parts through the
+            # oversampler that folds harmonics back as the target does, and
+            # keep that when it fits the dev split better too.
+            if authentic is None:
+                factor, filt, miss = aliasing.choose(model, capture.measurement, say)
+                authentic = {"oversampling": factor, "os_filter": filt, "mismatch_db": miss, "after_round": i}
+                say(f"authentic aliasing: {factor}x {aliasing.describe(filt)} ({miss:.2f} dB from the target)")
+                _refit_authentic(rounds, authentic)
+            if (authentic["oversampling"], authentic["os_filter"]) != (model.oversampling, model.os_filter):
+                variant = model.variant(authentic["oversampling"], authentic["os_filter"])
+                v_score = dev_esr(variant, split_pairs(variant.latency)[1])
+                say(f"round {i}: authentic oversampler dev ESR {v_score:.3e}")
+                if v_score < score:
+                    variant.clean = model       # later rounds start from the fitted parts
+                    model, score = variant, v_score
         round_times.append(time.monotonic() - round_start)
         say(f"round {i}: dev ESR {score:.3e}")
         if best is None or score < best[0]:
@@ -272,6 +320,7 @@ def refine(capture: Capture, budget_s: float = 7200.0, quick: bool = False, prog
     if resume and not (state and state.get("finished")):
         keep(len(rounds), finished=True)
     result.model = best[1]
+    result.authentic = authentic
     result.family = best[1].family
     result.history = history
     result.seconds = time.monotonic() - t0

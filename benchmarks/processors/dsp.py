@@ -140,10 +140,10 @@ class Oversampler:
     Total delay is exactly `latency` base-rate samples.
     """
 
-    def __init__(self, fn, factor: int, fs: float, taps_per_phase: int = 56):
+    def __init__(self, fn, factor: int, fs: float, taps_per_phase: int = 56, attenuation_db: float = 140.0):
         self.fn = fn
         self.m = factor
-        h = oversampling_filter(factor, fs, taps_per_phase)
+        h = oversampling_filter(factor, fs, taps_per_phase, attenuation_db=attenuation_db)
         self.latency = (len(h) - 1) // factor
         padded = np.concatenate([h, np.zeros((-len(h)) % factor)])
         self.phases = [padded[p::factor] for p in range(factor)]

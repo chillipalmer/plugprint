@@ -16,6 +16,9 @@ CLONE = {
     "dc_fs": 0.0005,
     "aliasing_db": {"linear": 0.0, "nonlinear": 3.0},
     "aliasing_floor_dbc": -100.0,
+    # Authentic clones copy the target's aliasing: products within this of
+    # the target's wherever either is above the floor.
+    "aliasing_match_db": 3.0,
     "dynamics_tau_rel": 0.10,
     "dynamics_gain_db": 0.5,
     "stability_dc_fs": 1e-4,

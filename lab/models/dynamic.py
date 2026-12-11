@@ -97,7 +97,7 @@ class DynamicCurveModel(Model):
 
     def __init__(self, sample_rate: int, *, power: int, attack_s: float, release_s: float, delay: int,
                  r: float, level_lo: float, level_hi: float, coef: np.ndarray, oversampling: int,
-                 level_unit: np.ndarray | None = None):
+                 level_unit: np.ndarray | None = None, os_filter: dict | None = None):
         super().__init__(sample_rate)
         self.power = int(power)
         self.attack_s, self.release_s = float(attack_s), float(release_s)
@@ -110,7 +110,9 @@ class DynamicCurveModel(Model):
         if self.level_unit is not None:
             check_level_unit(self.level_unit, self.coef.shape[1])
         self.oversampling = int(oversampling)
-        self.spec = dsp.OversamplerSpec(sample_rate, self.oversampling) if self.oversampling > 1 else None
+        self.os_filter = None if os_filter is None else dict(os_filter)
+        spec = dsp.make_spec(sample_rate, self.oversampling, self.os_filter)
+        self.spec = None if isinstance(spec, dsp.IdentitySpec) else spec
         self.latency = self.spec.latency if self.spec else 0
         self.reset()
 
@@ -119,7 +121,7 @@ class DynamicCurveModel(Model):
         self._lvl_hist = np.full(self.delay, LEVEL_FLOOR_DB)
         self._held = None
         if self.spec:
-            self._os = dsp.StreamOversampler(self.spec, self._fn)
+            self._os = dsp.make_stream(self.spec, self._fn)
 
     def _fn(self, U):
         return surface(U, self._held, self.coef, self.r, self.level_lo, self.level_hi, self.level_unit)
@@ -147,7 +149,19 @@ class DynamicCurveModel(Model):
         return {"power": self.power, "attack_s": self.attack_s, "release_s": self.release_s,
                 "delay": self.delay, "r": self.r, "level_lo": self.level_lo, "level_hi": self.level_hi,
                 "input_coefs": kx, "level_coefs": ke, "oversampling": self.oversampling,
-                "adapted_level_knots": self.level_unit is not None}
+                "adapted_level_knots": self.level_unit is not None,
+                **({"os_filter": self.os_filter} if self.os_filter else {})}
+
+    def variant(self, oversampling: int, os_filter: dict | None) -> "DynamicCurveModel":
+        """The same detector and surface played through another oversampler.
+        The level delay lines the held level up with the oversampled input,
+        so it scales with the oversampler's latency."""
+        new = dsp.make_spec(self.sample_rate, oversampling, os_filter)
+        delay = round(self.delay * new.latency / self.latency) if self.latency else 0
+        return DynamicCurveModel(self.sample_rate, power=self.power, attack_s=self.attack_s,
+                                 release_s=self.release_s, delay=delay, r=self.r, level_lo=self.level_lo,
+                                 level_hi=self.level_hi, coef=self.coef, oversampling=oversampling,
+                                 level_unit=self.level_unit, os_filter=os_filter)
 
     def tensors(self):
         out = {"coef": self.coef}
@@ -166,4 +180,5 @@ class DynamicCurveModel(Model):
                    release_s=config["release_s"], delay=config["delay"], r=config["r"],
                    level_lo=config["level_lo"], level_hi=config["level_hi"], coef=coef,
                    oversampling=config["oversampling"],
-                   level_unit=tensors["level_knots"] if config.get("adapted_level_knots") else None)
+                   level_unit=tensors["level_knots"] if config.get("adapted_level_knots") else None,
+                   os_filter=config.get("os_filter"))

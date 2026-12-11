@@ -9,6 +9,7 @@ from .dataset import DatasetConfig
 from .fit import checkpoint
 from .fit.refine import refine
 from .measure import MeasureConfig
+from .models.dsp import OVERSAMPLE
 from .package import save_package
 from .render import open_backend
 from .validate.run import profile_verdict, validate
@@ -33,15 +34,40 @@ def fit_and_validate(capture: Capture, budget_s: float = 7200.0, quick: bool = F
     if early:
         return unmodellable_report(capture, early)
     fit = refine(capture, budget_s=budget_s, quick=quick, progress=progress, resume=resume, grade=grade)
-    manifest = save_package(fit.model, capture=capture.record,
-                            config_extra={"fit": {"dev_esr_history": fit.history, "stop_reason": fit.stop_reason,
-                                                  "budget_exhausted": fit.budget_exhausted,
-                                                  "stalled": fit.stalled,
-                                                  "seconds": round(fit.seconds, 1)}})
-    report = validate(capture, manifest, fit.model, fit_history=fit.history,
-                      budget_exhausted=fit.budget_exhausted, stalled=fit.stalled, progress=progress)
+    fit_info = {"dev_esr_history": fit.history, "stop_reason": fit.stop_reason,
+                "budget_exhausted": fit.budget_exhausted, "stalled": fit.stalled, "seconds": round(fit.seconds, 1)}
+    # The default (authentic) clone copies the target's aliasing; the
+    # enhanced one plays the same parts through the clean 16x cascade.
+    authentic = fit.model
+    enhanced = enhanced_variant(authentic)
+    manifest = save_package(authentic, capture=capture.record,
+                            config_extra={"fit": fit_info, "aliasing_mode": "authentic"})
+    say = progress or (lambda m: None)
+    second = None
+    if enhanced is not authentic:
+        say("enhanced clone")
+        man2 = save_package(enhanced, capture=capture.record,
+                            config_extra={"fit": fit_info, "aliasing_mode": "enhanced",
+                                          "authentic_model": manifest["id"]})
+        second = validate(capture, man2, enhanced, fit_history=fit.history, budget_exhausted=fit.budget_exhausted,
+                          stalled=fit.stalled, progress=progress, aliasing_mode="enhanced")
+    say("authentic clone")
+    report = validate(capture, manifest, authentic, fit_history=fit.history,
+                      budget_exhausted=fit.budget_exhausted, stalled=fit.stalled, progress=progress,
+                      aliasing_mode="authentic", enhanced=second)
     checkpoint.clear(f"fit_{capture.record['id']}")
     return report
+
+
+def enhanced_variant(model):
+    """The same fitted parts played through the clean 16x cascade (the
+    enhanced clone), or the model itself when it already is one or has no
+    oversampler to change."""
+    if not hasattr(model, "variant"):
+        return model
+    if (model.oversampling, getattr(model, "os_filter", None)) == (OVERSAMPLE, None):
+        return model
+    return model.variant(OVERSAMPLE, None)
 
 
 def run(kind: str, ref: str, preset: str = "full", budget_s: float = 7200.0, progress=None,

@@ -99,7 +99,12 @@ def test_split_esr(model: Model, view: DatasetView, latency_offset: int,
 
 
 def validate(capture: Capture, manifest: dict, model: Model, *, fit_history: list[float],
-             budget_exhausted: bool, stalled: bool = False, progress=None) -> dict:
+             budget_exhausted: bool, stalled: bool = False, progress=None, aliasing_mode: str = "authentic",
+             enhanced: dict | None = None) -> dict:
+    """Validate one package. `aliasing_mode` picks the aliasing row: an
+    authentic clone must match the target's alias products, an enhanced one
+    may only stay below them. `enhanced` is the report of the enhanced
+    package made from the same fit, summarised in this one."""
     say = progress or (lambda m: None)
     prof = capture.record["profile"]
     family = "linear" if prof["linear"] else "nonlinear"
@@ -130,7 +135,7 @@ def validate(capture: Capture, manifest: dict, model: Model, *, fit_history: lis
                            capture.record["target"]["provenance"])
     ccfg = replace(target.config, repeats=1, rate_and_block_checks=False)
     clone = measure(backend, ccfg)
-    rows += compare(target, clone, prof, family)
+    rows += compare(target, clone, prof, family, aliasing_mode)
 
     floor = target.floor_db
     clone_null = 10 * math.log10(max(test_esr, 1e-30))
@@ -174,6 +179,13 @@ def validate(capture: Capture, manifest: dict, model: Model, *, fit_history: lis
         "metrics": {"test_esr": test_esr, "test_esr_per_segment": per_segment,
                     "test_segment_rms_dbfs": [round(v, 2) for v in levels],
                     "quiet_segments": quiet, "grade": graded, "dev_esr_history": fit_history,
+                    "aliasing_mode": aliasing_mode,
+                    "oversampler": {"factor": int(getattr(model, "oversampling", 1)),
+                                    "filter": getattr(model, "os_filter", None)},
+                    **({"enhanced": {"report_id": enhanced["id"], "model_id": enhanced["model_id"],
+                                     "outcome": enhanced["verdict"]["outcome"],
+                                     "test_esr": enhanced["metrics"]["test_esr"],
+                                     "grade": enhanced["metrics"]["grade"]["name"]}} if enhanced else {}),
                     "family": manifest["family"], "profile": {k: v for k, v in prof.items() if k != "evidence"}},
         "checks": [_clean(r) for r in rows],
         "verdict": verdict,

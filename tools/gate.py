@@ -72,7 +72,11 @@ def main(argv: list[str] | None = None) -> int:
         report = run("benchmark", ref, preset=args.preset, budget_s=args.budget, progress=start)
         done[ref] = {"outcome": report["verdict"]["outcome"], "accepted": accepted(ref, report),
                      "report_id": report["id"], "seconds": round(time.monotonic() - t0),
-                     "reasons": report["verdict"]["reasons"][:6]}
+                     "reasons": report["verdict"]["reasons"][:6],
+                     "grade": (report["metrics"].get("grade") or {}).get("name"),
+                     "aliasing": (report["metrics"].get("oversampler") or {}),
+                     "enhanced": {k: report["metrics"]["enhanced"][k] for k in ("outcome", "test_esr")}
+                     if report["metrics"].get("enhanced") else None}
         save(path, done)
         print(f"{ref}: {done[ref]['outcome']} ({'accepted' if done[ref]['accepted'] else 'NOT accepted'}, "
               f"{done[ref]['seconds']} s)", flush=True)

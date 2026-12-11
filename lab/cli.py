@@ -88,7 +88,19 @@ def print_report(rep: dict) -> None:
             res = "pass" if c["passed"] else "FAIL"
             extra = f"  {c['failing']}" if c.get("failing") else ""
             print(f"  {c['name']:28} {val:>14} {lim:>12}  {res}{extra}")
-    g = rep.get("metrics", {}).get("grade")
+    mt = rep.get("metrics", {})
+    if mt.get("aliasing_mode"):
+        o = mt.get("oversampler") or {}
+        filt = o.get("filter") or {}
+        how = ("no oversampling" if filt.get("kind") == "none" or o.get("factor") == 1 else
+               f"{o.get('factor')}x " + ("Kaiser, " + f"{filt['taps_per_phase']} taps per phase, {filt['stop_db']:.0f} dB"
+                                          if filt.get("kind") == "kaiser" else "half-band cascade"))
+        print(f"\n  aliasing: {mt['aliasing_mode']} ({how})")
+    if mt.get("enhanced"):
+        e = mt["enhanced"]
+        print(f"  enhanced clone {e['model_id']}: {e['outcome']}, test ESR {e['test_esr']:.3g}, "
+              f"grade {e['grade'] or 'none'} (report {e['report_id']})")
+    g = mt.get("grade")
     if g:
         lim = ", ".join(f"{k} {val:.0e}" for k, val in g["limits"].items())
         print(f"\n  grade: {g['name'] or 'none'}  ({lim}"
@@ -184,7 +196,7 @@ def main(argv: list[str] | None = None) -> int:
         fit = man["config"].get("fit", {})
         rep = validate(cap, man, model, fit_history=fit.get("dev_esr_history", []),
                        budget_exhausted=fit.get("budget_exhausted", True), stalled=fit.get("stalled", False),
-                       progress=say)
+                       progress=say, aliasing_mode=man["config"].get("aliasing_mode", "authentic"))
         print_report(rep)
     elif args.cmd == "run":
         from .pipeline import run

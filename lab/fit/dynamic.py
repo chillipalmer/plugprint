@@ -45,6 +45,8 @@ class DynConfig:
     chunk_s: float = 2.0
     context_s: float = 1.0
     oversampling: int = dsp.OVERSAMPLE
+    #: oversampler filter (see dsp.make_spec); None is the clean half-band cascade
+    os_filter: dict | None = None
     seed: int = 0
     #: weight by 1 / local level so quiet passages are fitted as well as loud
     balance: bool = True
@@ -323,7 +325,8 @@ def fit_dynamic(train_pairs, sample_rate: int, cfg: DynConfig, progress=None,
             return val
         return f
 
-    spec = dsp.OversamplerSpec(fs, cfg.oversampling) if cfg.oversampling > 1 else None
+    spec = dsp.make_spec(fs, cfg.oversampling, cfg.os_filter)
+    spec = None if isinstance(spec, dsp.IdentitySpec) else spec
     context = int(cfg.context_s * fs) + (4 * spec.latency if spec else 0)
     search = chunks(train_pairs, cfg.search_seconds, cfg.chunk_s, context, fs, cfg.seed, rank="rms")
     data = chunks(train_pairs, cfg.fit_seconds, cfg.chunk_s, context, fs, cfg.seed, cfg.balance, rank="rms")
@@ -341,7 +344,8 @@ def fit_dynamic(train_pairs, sample_rate: int, cfg: DynConfig, progress=None,
         esr, coef, unit = _solve_adapted(build, cfg, r, lo, hi, say)
         say(f"dynamic surface (detector kept): train ESR {esr:.3e}")
         return DynamicCurveModel(fs, power=power, attack_s=ta, release_s=tr, delay=d, r=r, level_lo=lo,
-                                 level_hi=hi, coef=coef, oversampling=start.oversampling, level_unit=unit)
+                                 level_hi=hi, coef=coef, oversampling=start.oversampling, level_unit=unit,
+                                 os_filter=start.os_filter)
 
     # 1. Grid over detector settings at the base rate. The base-rate surface
     # cannot match an oversampled target's latency, so search on data shifted
@@ -449,7 +453,8 @@ def fit_dynamic(train_pairs, sample_rate: int, cfg: DynConfig, progress=None,
                                      cfg, r, lo, hi, say, passes=1)
     say(f"dynamic surface: train ESR {esr:.3e}")
     os_model = DynamicCurveModel(fs, power=power, attack_s=ta, release_s=tr, delay=coarse, r=r, level_lo=lo,
-                                 level_hi=hi, coef=coef, oversampling=cfg.oversampling, level_unit=unit)
+                                 level_hi=hi, coef=coef, oversampling=cfg.oversampling, level_unit=unit,
+                                 os_filter=cfg.os_filter)
     # A target that does not band-limit its output (no oversampling inside)
     # keeps content between the passband edge and fs / 2 that the
     # oversampled model removes; the base-rate model keeps it. Score both,

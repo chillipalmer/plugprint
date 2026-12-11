@@ -136,24 +136,44 @@ def down2_adjoint(g: np.ndarray, h: np.ndarray, n: int) -> np.ndarray:
 
 
 def up(x, spec: OversamplerSpec):
+    if isinstance(spec, IdentitySpec):
+        return np.asarray(x, np.float64).copy()
+    if isinstance(spec, KaiserSpec):
+        z = np.zeros(spec.factor * len(x))
+        z[::spec.factor] = x
+        return fir(z, spec.h * spec.factor)
     for h in spec.stages:
         x = up2(x, h)
     return x
 
 
 def up_adjoint(g, spec: OversamplerSpec):
+    if isinstance(spec, IdentitySpec):
+        return np.asarray(g, np.float64).copy()
+    if isinstance(spec, KaiserSpec):
+        return fir_adjoint(g, spec.h * spec.factor)[::spec.factor].copy()
     for h in reversed(spec.stages):
         g = up2_adjoint(g, h)
     return g
 
 
 def down(v, spec: OversamplerSpec):
+    if isinstance(spec, IdentitySpec):
+        return np.asarray(v, np.float64).copy()
+    if isinstance(spec, KaiserSpec):
+        return fir(v, spec.h)[::spec.factor].copy()
     for h in reversed(spec.stages):
         v = down2(v, h)
     return v
 
 
 def down_adjoint(g, spec: OversamplerSpec, n_hi: int):
+    if isinstance(spec, IdentitySpec):
+        return np.asarray(g, np.float64).copy()
+    if isinstance(spec, KaiserSpec):
+        z = np.zeros(n_hi)
+        z[::spec.factor] = g[: (n_hi + spec.factor - 1) // spec.factor]
+        return fir_adjoint(z, spec.h)
     sizes = [n_hi // 2 ** k for k in range(len(spec.stages))][::-1]   # lengths before each down2, lowest first
     for h, n in zip(spec.stages, sizes):
         g = down2_adjoint(g, h, n)
@@ -180,6 +200,97 @@ class StreamDown2:
 
     def __call__(self, v):
         return self.f(v)[::2]
+
+
+# ---------------------------------------------------------------- other oversamplers
+#
+# Clones copy a target's aliasing by default (the "authentic" mode), so a
+# model can also run at the base rate or through a single-stage polyphase
+# Kaiser filter of a chosen length and stop-band. Only the clean half-band
+# cascade (OversamplerSpec) is used for fitting; the others are playback
+# variants of a fitted model.
+
+
+class IdentitySpec:
+    """No oversampling: the function runs at the base rate."""
+    factor = 1
+    latency = 0
+
+    def config(self) -> dict:
+        return {"kind": "none"}
+
+
+class KaiserSpec:
+    """Single-stage linear-phase Kaiser low-pass at factor * fs, polyphase,
+    with `taps_per_phase` taps per phase; the up/down pair delays by exactly
+    taps_per_phase base samples."""
+
+    def __init__(self, fs: float, factor: int, taps_per_phase: int, stop_db: float,
+                 passband_hz: float = 20_000.0):
+        if factor < 2 or not 1 <= taps_per_phase <= 256 or not 20.0 <= stop_db <= 200.0:
+            raise ValueError("Kaiser oversampler settings are out of range")
+        self.factor, self.taps_per_phase, self.stop_db = int(factor), int(taps_per_phase), float(stop_db)
+        self.passband_hz = float(passband_hz)
+        edge = min(passband_hz, 0.4167 * fs)
+        stop = fs - edge
+        n = factor * taps_per_phase + 1
+        h = signal.firwin(n, (edge + stop) / 2, window=("kaiser", signal.kaiser_beta(stop_db)), fs=factor * fs)
+        self.h = h / h.sum()
+        self.latency = (len(self.h) - 1) // factor
+
+    def config(self) -> dict:
+        return {"kind": "kaiser", "taps_per_phase": self.taps_per_phase, "stop_db": self.stop_db,
+                "passband_hz": self.passband_hz}
+
+
+class StreamPolyphase:
+    """Streaming up by `factor`, function, down by `factor`, through one FIR."""
+
+    def __init__(self, spec: KaiserSpec, fn):
+        self.m, self.fn = spec.factor, fn
+        self.up = StreamFIR(spec.h * spec.factor)
+        self.down = StreamFIR(spec.h)
+
+    def __call__(self, x):
+        if len(x) == 0:
+            return x
+        z = np.zeros(self.m * len(x))
+        z[::self.m] = x
+        return self.down(self.fn(self.up(z)))[::self.m]
+
+
+class StreamDirect:
+    def __init__(self, spec, fn):
+        self.fn = fn
+
+    def __call__(self, x):
+        return self.fn(x)
+
+
+def make_spec(fs: float, factor: int, filt: dict | None = None):
+    """The oversampler for a factor and filter description (None: the clean
+    half-band cascade)."""
+    kind = (filt or {}).get("kind", "halfband")
+    if factor == 1 or kind == "none":
+        return IdentitySpec()
+    if kind == "kaiser":
+        return KaiserSpec(fs, factor, filt["taps_per_phase"], filt["stop_db"], filt.get("passband_hz", 20_000.0))
+    if kind != "halfband":
+        raise ValueError(f"unknown oversampler '{kind}'")
+    return OversamplerSpec(fs, factor)
+
+
+def spec_filter(spec) -> dict | None:
+    """The filter description of a spec; None for the clean half-band cascade."""
+    return spec.config() if hasattr(spec, "config") else None
+
+
+def make_stream(spec, fn):
+    if isinstance(spec, IdentitySpec):
+        return StreamDirect(spec, fn)
+    if isinstance(spec, KaiserSpec):
+        return StreamPolyphase(spec, fn)
+    return StreamOversampler(spec, fn)
 
 
 class StreamOversampler:

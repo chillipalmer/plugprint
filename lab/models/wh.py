@@ -5,16 +5,19 @@ from __future__ import annotations
 import numpy as np
 
 from .base import Model
-from .dsp import OVERSAMPLE, CubicCurve, OversamplerSpec, StreamFIR, StreamOversampler, check_unit_knots
+from .dsp import OVERSAMPLE, CubicCurve, StreamFIR, check_unit_knots, make_spec, make_stream
 
 
 class WHModel(Model):
     family = "wiener_hammerstein"
-    def __init__(self, sample_rate: int, branches: list[dict], oversampling: int = OVERSAMPLE):
-        """branches: dicts with a (pre FIR), coef (spline coefficients), r (spline range), b (post FIR)."""
+    def __init__(self, sample_rate: int, branches: list[dict], oversampling: int = OVERSAMPLE,
+                 os_filter: dict | None = None):
+        """branches: dicts with a (pre FIR), coef (spline coefficients), r (spline range), b (post FIR).
+        os_filter: the oversampler (see dsp.make_spec); None is the clean half-band cascade."""
         super().__init__(sample_rate)
         self.oversampling = int(oversampling)
-        self.spec = OversamplerSpec(sample_rate, self.oversampling)
+        self.os_filter = None if os_filter is None else dict(os_filter)
+        self.spec = make_spec(sample_rate, self.oversampling, self.os_filter)
         self.latency = self.spec.latency
         self.branches = [{"a": np.asarray(br["a"], float), "coef": np.asarray(br["coef"], float),
                           "r": float(br["r"]), "b": np.asarray(br["b"], float),
@@ -29,7 +32,7 @@ class WHModel(Model):
         self._chains = []
         for br in self.branches:
             curve = CubicCurve(br["coef"], br["r"], br["knots"])
-            self._chains.append((StreamFIR(br["a"]), StreamOversampler(self.spec, curve), StreamFIR(br["b"])))
+            self._chains.append((StreamFIR(br["a"]), make_stream(self.spec, curve), StreamFIR(br["b"])))
 
     def process_block(self, x):
         x = np.asarray(x, np.float64)
@@ -41,7 +44,12 @@ class WHModel(Model):
     def config(self):
         return {"branches": [{"a_taps": len(b["a"]), "coefs": len(b["coef"]), "r": b["r"], "b_taps": len(b["b"]),
                               "adapted_knots": b["knots"] is not None}
-                             for b in self.branches], "oversampling": self.oversampling}
+                             for b in self.branches], "oversampling": self.oversampling,
+                **({"os_filter": self.os_filter} if self.os_filter else {})}
+
+    def variant(self, oversampling: int, os_filter: dict | None) -> "WHModel":
+        """The same filters and curves played through another oversampler."""
+        return WHModel(self.sample_rate, self.branches, oversampling, os_filter)
 
     def tensors(self):
         out = {}
@@ -66,4 +74,4 @@ class WHModel(Model):
                 if unit.shape != (c["coefs"] - 2,):
                     raise ValueError("Wiener-Hammerstein knot tensor does not match the manifest")
             branches.append({"a": a, "coef": coef, "r": c["r"], "b": b, "knots": unit})
-        return cls(sample_rate, branches, int(config.get("oversampling", OVERSAMPLE)))
+        return cls(sample_rate, branches, int(config.get("oversampling", OVERSAMPLE)), config.get("os_filter"))

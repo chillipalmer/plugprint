@@ -16,8 +16,10 @@ base-rate stage is designed for 150 dB, which steepens its transition band so
 curve harmonics just above 24 kHz fold back into the audio band no more than
 they do in a cleanly oversampled target. 16x replaced
 the original 4x because 4x folds enough curve harmonics back into the audio
-band that clones fail the aliasing rule against cleanly oversampled targets. It is fixed in the package and
-cannot change at playback.
+band that clones fail the aliasing rule against cleanly oversampled targets. Fits
+run through it; the authentic package may play the fitted parts through
+another oversampler chosen to copy the target's aliasing (see below). The
+oversampler is fixed in each package and cannot change at playback.
 
 ## Fitting
 
@@ -160,9 +162,37 @@ each verdict against `benchmarks/registry.yaml`. It is resumable: finished
 benchmarks are kept in a summary under the data root, and a benchmark
 stopped part way resumes from its capture and fit checkpoints.
 
+## Aliasing: authentic and enhanced clones
+
+Every fit writes two packages. The default, **authentic**, copies the
+target's aliasing: many effects run their nonlinear stages at the base rate
+or through a short filter, and the products those fold back into the audio
+band are part of their sound. The **enhanced** package plays the same
+fitted parts through the clean 16x cascade, so it aliases less than the
+target. Each manifest records its `aliasing_mode`; the authentic report
+summarises the enhanced one.
+
+After the first Wiener-Hammerstein or level-dependent round (fitted through
+the clean cascade), `lab/fit/aliasing.py` plays the fitted parts through
+each candidate oversampler (none; half-band cascades at 2x to 16x;
+single-stage polyphase Kaiser filters at 2x to 16x with 4 to 56 taps per
+phase and 40 to 140 dB stop-band) and measures the folded products of
+measurement tones as the target's were measured. The candidate whose
+products differ least from the target's (in dB, each floored at -100 dBc)
+is chosen, unless it beats the clean cascade by under 0.5 dB. When it is
+not the clean cascade, the round is fitted again through it, and later
+rounds of those families use it too. Targets that do not alias above
+-100 dBc keep the clean cascade, so their two packages are one. The
+lookahead gain family has no oversampler and runs at the base rate, as such
+limiters do.
+
 ## Aliasing rule
 
-Added aliasing is judged only where the clone's folded products are above
--100 dBc. Below that floor they are ignored, even when the target is cleaner,
-because such products are inaudible under any realistic material. Above the
-floor a clone may exceed the target by 0 dB (linear) or 3 dB (nonlinear).
+Authentic clones: wherever the target's or the clone's folded products are
+above -100 dBc, they must agree within 3 dB (`aliasing_match_db`).
+
+Enhanced clones: added aliasing is judged only where the clone's folded
+products are above -100 dBc. Below that floor they are ignored, even when
+the target is cleaner, because such products are inaudible under any
+realistic material. Above the floor a clone may exceed the target by 0 dB
+(linear) or 3 dB (nonlinear).

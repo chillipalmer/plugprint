@@ -1,4 +1,4 @@
-"""The benchmark processors B01 to B12 and negative controls N01 and N02.
+"""The benchmark processors B01 to B16 and negative controls N01 and N02.
 
 Each processor works in float64 internally and keeps all state between
 blocks. Nonlinear stages run inside a 16x streaming oversampler, which adds a
@@ -253,6 +253,27 @@ class B14LookaheadLimiter(Processor):
 # ---------------------------------------------------------------- negative controls
 
 
+class B15BaseRateClip(Processor):
+    """B08's hard clip run at the base rate, with no oversampling: every
+    harmonic above fs / 2 folds back into the audio band."""
+
+    def process(self, x):
+        return hard_clip(np.asarray(x, np.float64))
+
+
+class B16ShortFilterClip(Processor):
+    """B06's soft clip at 2x through a short filter (8 taps per phase, 60 dB
+    stop-band): some harmonics fold back, attenuated."""
+
+    def __init__(self, fs):
+        super().__init__(fs)
+        self.os = dsp.Oversampler(soft_clip, 2, fs, taps_per_phase=8, attenuation_db=60.0)
+        self.latency = self.os.latency
+
+    def process(self, x):
+        return self.os(x)
+
+
 class N01Noise(Processor):
     """Adds unseeded Gaussian noise at -40 dBFS RMS: stochastic by design."""
 
@@ -292,6 +313,6 @@ PROCESSORS = {
     "B01": B01Gain, "B02": B02Delay, "B03": B03OnePole, "B04": B04Peak, "B05": B05CascadeEq,
     "B06": B06SoftClip, "B07": B07AsymClip, "B08": B08HardClip, "B09": B09WienerHammerstein,
     "B10": B10Parallel, "B11": B11StatefulSaturator, "B12": B12Compressor,
-    "B13": B13AllPass, "B14": B14LookaheadLimiter,
+    "B13": B13AllPass, "B14": B14LookaheadLimiter, "B15": B15BaseRateClip, "B16": B16ShortFilterClip,
     "N01": N01Noise, "N02": N02ModDelay,
 }

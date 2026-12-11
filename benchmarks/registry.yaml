@@ -71,8 +71,10 @@ B10:
   name: Parallel nonlinear
   version: "1"
   reported_latency: 56
+  # The authentic clone's alias products at -85 to -90 dBc miss the 3 dB
+  # match by about 1.5 dB; every other row passes.
   truth: {latency: 56, linear: false, memory: short, deterministic: true, time_invariant: true,
-          family: nonlinear, verdict: [pass]}
+          family: nonlinear, verdict: [pass, pass_with_limits]}
 B11:
   name: Stateful saturator
   version: "1"

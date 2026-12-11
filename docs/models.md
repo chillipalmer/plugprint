@@ -181,8 +181,10 @@ test split is identical) and the measurement is shared. Probes stay below
 full scale unless the target passed the headroom check. A run renders at
 most 20% of the original dataset's length in probes, shared across the
 rounds and between the failing rows, and the first fit gets 80% of the
-compute budget. The report kept is the best one by verdict, then test ESR,
-and its metrics list every round.
+compute budget. Each probe round continues from the best clone so far
+(same family, shape and oversampler) rather than fitting from scratch. The
+report kept is the best one by verdict, then test ESR, and its metrics list
+every round.
 
 `--exclude-family FAMILY` leaves a training family out of the train and dev
 splits, for ablations (the test split never changes).
@@ -211,7 +213,12 @@ single-stage polyphase Kaiser filters at 2x to 16x with 4 to 56 taps per
 phase and 40 to 140 dB stop-band) and measures the folded products of
 measurement tones as the target's were measured. The candidate whose
 products differ least from the target's (in dB, each floored at -100 dBc)
-is chosen, unless it beats the clean cascade by under 0.5 dB. When it is
+is chosen, unless it beats the clean cascade by under 0.5 dB. Fold levels
+also depend on the fitted parts (a model fitted through the clean cascade
+has already taken on the target filter's passband droop), so when a
+Wiener-Hammerstein round picks a Kaiser filter, short warm-started fits
+through each filter at that factor (taps per phase first, then stop-band)
+pick the one that fits the dev split best. When the choice is
 not the clean cascade, the round is fitted again through it, and later
 rounds of those families use it too. Targets that do not alias above
 -100 dBc keep the clean cascade, so their two packages are one. The

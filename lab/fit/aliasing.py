@@ -90,9 +90,17 @@ def choose(model, target: Measurement, say=None) -> tuple[int, dict | None, floa
     """(factor, filter, mismatch dB) of the oversampler whose alias products
     best match the target's. The clean cascade is kept when the target does
     not alias or no candidate does clearly better."""
+    return rank(model, target, say)[0]
+
+
+def rank(model, target: Measurement, say=None) -> list[tuple[int, dict | None, float]]:
+    """The finalists as (factor, filter, mismatch dB), best first; the first
+    is the choice (the clean cascade when no candidate does clearly better).
+    Fold levels depend on the fitted curve as well as the filter, so close
+    finalists are worth telling apart by fitting through them (lab.fit.refine)."""
     say = say or (lambda m: None)
     if not supports_variants(model) or not aliases(target):
-        return model.oversampling, getattr(model, "os_filter", None), 0.0
+        return [(model.oversampling, getattr(model, "os_filter", None), 0.0)]
     tf = target_tones(target)
     screen = _pick(target, SCREEN_TONES)
     scored = []
@@ -103,16 +111,18 @@ def choose(model, target: Measurement, say=None) -> tuple[int, dict | None, floa
     final = _pick(target, FINAL_TONES)
     clean = (dsp.OVERSAMPLE, None)
     finalists = scored[:FINALISTS] + [s for s in scored if (s[1], s[2]) == clean][:1]
-    best = None
+    out = []
     for _, factor, filt in finalists:
+        if (factor, filt) == clean:
+            continue
         e = mismatch(clone_fold(model.variant(factor, filt), target, final), tf)
         say(f"aliasing: {factor}x {describe(filt)} mismatch {e:.2f} dB")
-        if best is None or e < best[0] - 1e-9:
-            best = (e, factor, filt)
+        out.append((factor, filt, e))
+    out.sort(key=lambda c: c[2])
     e_clean = mismatch(clone_fold(model.variant(*clean), target, final), tf)
-    if best[0] >= e_clean - 0.5:
-        return dsp.OVERSAMPLE, None, e_clean
-    return best[1], best[2], best[0]
+    if not out or out[0][2] >= e_clean - 0.5:
+        return [(dsp.OVERSAMPLE, None, e_clean)] + out
+    return out + [(dsp.OVERSAMPLE, None, e_clean)]
 
 
 def describe(filt: dict | None) -> str:

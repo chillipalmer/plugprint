@@ -162,10 +162,65 @@ def _refit_authentic(rounds: list, authentic: dict) -> None:
     rounds[at:] = [swap(*rounds[at - 1])] + [swap(f, c) for f, c in rounds[at:]]
 
 
+def _warm_rounds(rounds: list, start) -> list:
+    """One round that continues from `start`: the last scheduled config of
+    its family, shaped like it and through its oversampler."""
+    family = start.family
+    cfgs = [c for f, c in rounds if f == family]
+    if not cfgs:
+        raise ValueError(f"no {family} round in the schedule to continue")
+    cfg = cfgs[-1]
+    if family == "wiener_hammerstein":
+        br = start.branches[0]
+        cfg = replace(cfg, branches=len(start.branches), coefs=len(br["coef"]), a_taps=len(br["a"]),
+                      b_taps=len(br["b"]), oversampling=start.oversampling, os_filter=start.os_filter)
+    elif family == "dynamic_curve":
+        cfg = replace(cfg, oversampling=start.oversampling, os_filter=start.os_filter)
+    elif family == "recurrent":
+        cfg = replace(cfg, hidden=start.hidden)
+    return [(family, cfg)]
+
+
+def _trial_filters(model, factor, chosen, split_pairs, fs, cfg, say):
+    """Alias levels depend on the fitted parts as well as the filter, and a
+    model fitted through the clean cascade has already absorbed the target
+    filter's passband droop, so the fold comparison alone cannot tell close
+    filters apart. Short warm-started fits through each filter at the chosen
+    factor (taps per phase first, then stopband) pick the one that fits the
+    dev split best."""
+    trial = replace(cfg, iterations=5, fit_seconds=min(cfg.fit_seconds, 4.0), time_limit_s=120.0)
+
+    def score(filt):
+        v = model.variant(factor, filt)
+        m = fit_wh(split_pairs(v.latency)[0], fs, replace(trial, oversampling=factor, os_filter=filt), start=v)
+        e = dev_esr(m, split_pairs(m.latency)[1])
+        say(f"aliasing trial: {factor}x {aliasing.describe(filt)} dev ESR {e:.3e}")
+        return e
+
+    tried = {}
+
+    def best_of(filts):
+        for f in filts:
+            key = (f["taps_per_phase"], f["stop_db"])
+            if key not in tried:
+                tried[key] = (score(f), f)
+        return min((tried[(f["taps_per_phase"], f["stop_db"])] for f in filts), key=lambda c: c[0])[1]
+
+    kaiser = lambda tpp, stop: {"kind": "kaiser", "taps_per_phase": tpp, "stop_db": stop}
+    tpp = best_of([kaiser(t, chosen["stop_db"]) for t in aliasing.TAPS_PER_PHASE])["taps_per_phase"]
+    best = best_of([kaiser(tpp, s) for s in aliasing.STOP_DB])
+    if best != chosen:
+        say(f"aliasing trial picks {factor}x {aliasing.describe(best)}")
+    return best
+
+
 def refine(capture: Capture, budget_s: float = 7200.0, quick: bool = False, progress=None,
-           resume: bool = True, grade: str | None = None) -> FitResult:
+           resume: bool = True, grade: str | None = None, start=None) -> FitResult:
     """With `grade`, keep refining past the pass threshold until the dev ESR
-    meets that fidelity grade's limit (with margin) or the budget runs out."""
+    meets that fidelity grade's limit (with margin) or the budget runs out.
+    With `start` (a fitted model), run one round that continues from it and
+    keeps its oversampler: adaptive probe rounds, where only the training
+    data grew."""
     say = progress or (lambda m: None)
     prof = capture.record["profile"]
     fs = capture.record["render"]["sample_rate_hz"]
@@ -176,6 +231,8 @@ def refine(capture: Capture, budget_s: float = 7200.0, quick: bool = False, prog
         say(f"aiming for the {grade} grade: dev ESR {MARGIN * target:.1e}")
     rounds = schedule(prof, fs, quick, zero_dc=blocks_dc(capture.measurement),
                       symmetric=makes_no_even_harmonics(capture.measurement))
+    if start is not None:
+        rounds = _warm_rounds(rounds, start)
     pairs = {}
 
     def split_pairs(latency):
@@ -209,7 +266,10 @@ def refine(capture: Capture, budget_s: float = 7200.0, quick: bool = False, prog
                               "skip_family": skip_family, "stall_from": stall_from, "authentic": authentic})
 
     authentic = state.get("authentic") if state else None
-    if authentic:
+    if start is not None and aliasing.supports_variants(start):
+        authentic = {"oversampling": start.oversampling, "os_filter": start.os_filter, "mismatch_db": None,
+                     "after_round": 0, "kept_from": "start"}
+    elif authentic:
         _refit_authentic(rounds, authentic)
     skip_family = state.get("skip_family") if state else None
     stall_from = int(state.get("stall_from", 0)) if state else 0
@@ -244,23 +304,23 @@ def refine(capture: Capture, budget_s: float = 7200.0, quick: bool = False, prog
         if family == "fir":
             model = fit_fir(train, cfg["taps"], fs)
         elif family == "recurrent":
-            prev = best[1] if best and best[1].family == "recurrent" and best[1].hidden == cfg.hidden else None
+            prev = best[1] if best and best[1].family == "recurrent" and best[1].hidden == cfg.hidden else start
             model = rec.fit_recurrent(train, fs, replace(cfg, time_limit_s=max(1.0, left * 0.8)),
                                       init=prev, progress=say)
         elif family == "lookahead_gain":
-            prev = best[1] if best and best[1].family == "lookahead_gain" else None
+            prev = best[1] if best and best[1].family == "lookahead_gain" else start
             model = fit_lookahead(train, fs, replace(cfg, time_limit_s=max(1.0, left * 0.8)), progress=say,
                                   start=prev)
         elif family == "dynamic_curve":
-            prev = best[1] if best and best[1].family == "dynamic_curve" else None
-            if prev is not None and prev.os_filter is not None:
+            prev = best[1] if best and best[1].family == "dynamic_curve" else start
+            if prev is not None and prev.os_filter is not None and start is None:
                 # An authentic variant: start from the parts as fitted.
                 prev = getattr(prev, "clean", None) or prev.variant(cfg.oversampling, None)
             model = fit_dynamic(train, fs, replace(cfg, time_limit_s=max(1.0, left * 0.8)), progress=say,
                                 start=prev)
         else:
             model = fit_wh(train, fs, replace(cfg, time_limit_s=max(1.0, left * 0.8)), progress=say,
-                           linear_ir=quiet_ir(capture.measurement))
+                           linear_ir=quiet_ir(capture.measurement), start=start)
         if model.latency != _latency(family, cfg, fs):
             dev = split_pairs(model.latency)[1]      # the fit chose another rate
         score = dev_esr(model, dev)
@@ -270,6 +330,8 @@ def refine(capture: Capture, budget_s: float = 7200.0, quick: bool = False, prog
             # keep that when it fits the dev split better too.
             if authentic is None:
                 factor, filt, miss = aliasing.choose(model, capture.measurement, say)
+                if family == "wiener_hammerstein" and filt is not None and filt.get("kind") == "kaiser":
+                    filt = _trial_filters(model, factor, filt, split_pairs, fs, cfg, say)
                 authentic = {"oversampling": factor, "os_filter": filt, "mismatch_db": miss, "after_round": i}
                 say(f"authentic aliasing: {factor}x {aliasing.describe(filt)} ({miss:.2f} dB from the target)")
                 _refit_authentic(rounds, authentic)

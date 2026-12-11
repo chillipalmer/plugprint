@@ -345,10 +345,13 @@ def _rational_remainder(h: np.ndarray, c: float, fs: int, taps: int, order: int)
     return out if np.all(np.isfinite(out)) else None
 
 
-def fit_wh(train_pairs, sample_rate: int, cfg: WHConfig, progress=None, linear_ir=None) -> WHModel:
+def fit_wh(train_pairs, sample_rate: int, cfg: WHConfig, progress=None, linear_ir=None,
+           start: WHModel | None = None) -> WHModel:
     """linear_ir: optional (impulse response, delay) of the target measured at
     a quiet level. Its poles and zeros seed the pre/post split far better than
-    a best linear approximation taken from loud, coloured training material."""
+    a best linear approximation taken from loud, coloured training material.
+    With `start`, continue from that model's parts (same shape) instead of
+    searching starting points: used when the training data only grew."""
     from scipy.optimize import minimize
 
     t_start = time.monotonic()
@@ -445,6 +448,14 @@ def fit_wh(train_pairs, sample_rate: int, cfg: WHConfig, progress=None, linear_i
     else:
         starts = [[c] for c in candidates]
     best_start = None
+    if start is not None:
+        branches = [_Branch(br["a"].copy(), br["coef"].copy(), br["r"], br["b"].copy(),
+                            None if br["knots"] is None else br["knots"].copy()) for br in start.branches]
+        _solve_coefs(branches, data, spec)
+        loss = _loss_and_grad_a(branches, data, spec)[0]
+        say(f"wh warm start: train ESR {loss:.3e}")
+        best_start = (loss, branches)
+        starts = []
     for i, pres in enumerate(starts):
         brs = fresh(pres)
         solve_linear_parts(brs)
@@ -469,7 +480,7 @@ def fit_wh(train_pairs, sample_rate: int, cfg: WHConfig, progress=None, linear_i
         solve_linear_parts(brs, DEEP_ALTERNATIONS)
         return _loss_and_grad_a(brs, data, spec)[0]
 
-    if cfg.adapt_knots:
+    if cfg.adapt_knots and start is None:
         for k in range(2):
             loss = adapt(branches)
             say(f"wh knots {k + 1}/2: train ESR {loss:.3e}")
@@ -494,7 +505,7 @@ def fit_wh(train_pairs, sample_rate: int, cfg: WHConfig, progress=None, linear_i
         say(f"wh iteration {it}/{outer}: train ESR {loss:.3e}")
         if loss < best[0]:
             best = (loss, snapshot())
-    if cfg.adapt_knots:
+    if cfg.adapt_knots and start is None:   # a warm start keeps the corners it was fitted with
         best = _try_corners(best, branches, data, spec, solve_linear_parts, say)
     params = [{"a": a, "coef": c, "r": r, "b": b, "knots": u} for a, c, r, b, u in best[1]]
     return WHModel(sample_rate, params, cfg.oversampling, cfg.os_filter)

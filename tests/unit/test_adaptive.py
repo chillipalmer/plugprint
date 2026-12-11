@@ -98,3 +98,22 @@ def test_chunks_always_take_probe_windows():
     assert len(marked) == len(plain) == 9
     assert any(is_probe(c) for c in marked)
     assert all(len(c[0]) == n + 10 for c in marked)
+
+
+@pytest.mark.slow
+def test_wh_warm_start_continues_from_the_model():
+    from lab.fit.data import dev_esr
+    from lab.fit.wh import WHConfig, fit_wh
+    fs = 48000
+    rng = np.random.default_rng(3)
+    x = 0.5 * rng.standard_normal(fs)
+    y = np.tanh(2.0 * np.convolve(x, [0.6, 0.3, 0.1])[:fs]) * 0.5
+    pairs = [(x, y, 4096)]
+    cfg = WHConfig(branches=1, coefs=24, a_taps=32, b_taps=64, fit_seconds=2.0, chunk_s=0.5, iterations=5,
+                   oversampling=2, init="wiener")
+    said = []
+    cold = fit_wh(pairs, fs, cfg)
+    warm = fit_wh(pairs, fs, cfg, start=cold, progress=said.append)
+    assert said[0].startswith("wh warm start")
+    assert not any(m.startswith("wh start") for m in said)
+    assert dev_esr(warm, pairs) <= 1.05 * dev_esr(cold, pairs)

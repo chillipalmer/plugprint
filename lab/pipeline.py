@@ -32,11 +32,12 @@ def unmodellable_report(capture: Capture, verdict: dict) -> dict:
 
 
 def fit_and_validate(capture: Capture, budget_s: float = 7200.0, quick: bool = False, progress=None,
-                     resume: bool = True, grade: str | None = None) -> dict:
+                     resume: bool = True, grade: str | None = None, start=None) -> dict:
     early = profile_verdict(capture.record["profile"])
     if early:
         return unmodellable_report(capture, early)
-    fit = refine(capture, budget_s=budget_s, quick=quick, progress=progress, resume=resume, grade=grade)
+    fit = refine(capture, budget_s=budget_s, quick=quick, progress=progress, resume=resume, grade=grade,
+                 start=start)
     fit_info = {"dev_esr_history": fit.history, "stop_reason": fit.stop_reason,
                 "budget_exhausted": fit.budget_exhausted, "stalled": fit.stalled, "seconds": round(fit.seconds, 1)}
     # The default (authentic) clone copies the target's aliasing; the
@@ -100,9 +101,9 @@ def run(kind: str, ref: str, preset: str = "full", budget_s: float = 7200.0, pro
     report = fit_and_validate(capture, budget_s=share * (budget_s - (time.monotonic() - t0)),
                               quick=preset == "quick", progress=progress, resume=resume, grade=grade)
     if adaptive and report["verdict"]["outcome"] != "pass" and report.get("model_id"):
-        def refit(cap, seconds):
+        def refit(cap, seconds, start):
             return fit_and_validate(cap, budget_s=seconds, quick=preset == "quick", progress=progress,
-                                    resume=resume, grade=grade)
+                                    resume=resume, grade=grade, start=start)
         report = adaptive_mod.run_adaptive(capture, backend, report, lambda r: load_package(r["model_id"])[1],
                                            refit, budget_s=budget_s - (time.monotonic() - t0), progress=progress)
     checkpoint.clear(key)

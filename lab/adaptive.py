@@ -232,8 +232,9 @@ def better(a: dict, b: dict) -> bool:
 def run_adaptive(capture: Capture, backend: RenderBackend, report: dict, model_for, fit_and_validate,
                  budget_s: float, progress=None, rounds: int = MAX_ROUNDS) -> dict:
     """Probe rounds after a first report that is not a pass. `model_for`
-    loads a report's model; `fit_and_validate` fits and validates a capture
-    within a budget. Returns the best report, which lists the rounds."""
+    loads a report's model; `fit_and_validate(capture, seconds, start)`
+    continues the best model so far on a capture within a budget. Returns
+    the best report, which lists the rounds."""
     import time
     say = progress or (lambda m: None)
     t0 = time.monotonic()
@@ -243,14 +244,14 @@ def run_adaptive(capture: Capture, backend: RenderBackend, report: dict, model_f
                               "test_esr": report["metrics"].get("test_esr")}]
     current, cur_report = capture, report
     for k in range(1, rounds + 1):
-        if best["verdict"]["outcome"] == "pass" or cur_report.get("model_id") is None:
+        if best["verdict"]["outcome"] == "pass" or best.get("model_id") is None:
             break
         left = allowance - probe_seconds(current)
         if left < PROBE_S + WARMUP_S:
             say("adaptive: probe allowance used")
             break
         per_round = left / (rounds - k + 1)
-        model = model_for(cur_report)
+        model = model_for(best)
         worst = worst_dev_segments(current, model)
         probes = design(cur_report, worst, k, per_round, current.record["profile"].get("headroom_ok", False))
         if not probes:
@@ -260,7 +261,7 @@ def run_adaptive(capture: Capture, backend: RenderBackend, report: dict, model_f
             f"{sum(len(s.samples) for s, _ in probes) / 48000:.1f} s")
         current = add_probes(current, backend, probes, progress)
         remaining = budget_s - (time.monotonic() - t0)
-        cur_report = fit_and_validate(current, max(60.0, remaining / (rounds - k + 1)))
+        cur_report = fit_and_validate(current, max(60.0, remaining / (rounds - k + 1)), model)
         history.append({"round": k, "capture_id": current.record["id"], "report_id": cur_report["id"],
                         "outcome": cur_report["verdict"]["outcome"],
                         "test_esr": cur_report["metrics"].get("test_esr"), "probes": len(probes)})

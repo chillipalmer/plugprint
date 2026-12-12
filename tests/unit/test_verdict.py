@@ -45,7 +45,7 @@ def test_profile_verdicts_name_the_property():
 
 def test_grades_follow_the_test_esr():
     from lab.validate.grades import grade
-    assert grade(5e-6, None)["name"] == "reference"
+    assert grade(5e-6, None)["numeric"] == "reference"
     assert grade(5e-4, -400.0)["name"] == "close"
     assert grade(2e-2, None)["name"] is None
 
@@ -53,9 +53,10 @@ def test_grades_follow_the_test_esr():
 def test_grade_limits_are_raised_by_a_noisy_floor():
     from lab.validate.grades import grade, limit
     g = grade(3e-5, -50.0)            # floor ESR 1e-5, so nothing stricter than 4e-5
-    assert g["limits"]["reference"] == pytest.approx(4e-5)
+    assert g["relative_limits"]["reference"] == pytest.approx(4e-5)
+    assert g["limits"]["reference"] == 1e-5
     assert g["capped_by_floor"] == ["reference"]
-    assert g["name"] == "reference"
+    assert g["numeric_relative"] == "reference" and g["numeric"] == "transparent"
     assert limit("transparent", -50.0) == 1e-4
     with pytest.raises(ValueError):
         limit("perfect", None)

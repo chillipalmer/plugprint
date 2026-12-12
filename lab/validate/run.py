@@ -24,6 +24,7 @@ from ..models.base import Model
 from ..package import load_package
 from .backend import ModelBackend
 from .compare import compare
+from . import listening
 from .grades import grade
 from .thresholds import CLONE, VERDICT
 from .verdict import decide, split_esr
@@ -167,10 +168,11 @@ def validate(capture: Capture, manifest: dict, model: Model, *, fit_history: lis
         verdict = {**verdict, "limitations": verdict.get("limitations", []) + [
             f"the test split already examined {len(exam['earlier_models'])} other model(s); the grade is "
             "provisional until a new test generation is rendered"]}
-    graded = grade(test_esr, floor)
+    graded = grade(test_esr, floor, rows=rows, listening=listening.load(manifest["id"]))
     if verdict["outcome"] not in ("pass", "pass_with_limits"):
         # A grade describes a working clone; without one the ESR alone says little.
-        graded = {**graded, "name": None, "note": f"no grade: verdict is {verdict['outcome']}"}
+        graded = {**graded, "name": None, "relative": None,
+                  "note": f"no grade: verdict is {verdict['outcome']}"}
     if exam["reused"]:
         graded = {**graded, "provisional": True}
     report = {

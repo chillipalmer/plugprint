@@ -120,23 +120,48 @@ limit as the pooled one.
 
 ## Fidelity grades
 
-A report that passes, with or without limits, names a grade from its test
-ESR:
+A report that passes, with or without limits, names a grade. Each grade
+has a test ESR limit, and each aspect row of the exam (magnitude, phase,
+harmonics, THD, intermodulation, transfer curve, dynamics) must be inside a
+fraction of its own pass limit:
 
-| Grade | Test ESR |
-| --- | --- |
-| reference | 1e-5 |
-| transparent | 1e-4 |
-| close | 1e-3 |
-| functional | 1e-2 |
+| Grade | Test ESR | Aspect error, share of its pass limit |
+| --- | --- | --- |
+| reference | 1e-5 (-50 dB) | 25% |
+| transparent | 1e-4 (-40 dB) | 50% |
+| close | 1e-3 (-30 dB) | 100% |
+| functional | 1e-2 (-20 dB) | 200% |
 
-No grade asks for better than the target matches itself: each limit is
-raised to four times the repeatability floor (as an ESR) when that is
-larger, and the report lists the grades the floor raised. A bit-identical
-target has no floor. `plugprint run --grade NAME` (or `fit --grade`) keeps
-refining past the pass threshold until the dev ESR meets that grade with
-the usual margin, or the budget runs out; the pass thresholds and verdicts
-do not change.
+The headline is the worst of the ESR grade and the aspect grades, and the
+report lists each one. Two headlines are given side by side:
+
+- **absolute**: the limits above, as written;
+- **relative to the target's repeatability**: each ESR limit raised to four
+  times the repeatability floor (as an ESR) when that is larger, so no grade
+  asks for better than the target matches itself. The report lists the
+  grades the floor raised. A bit-identical target has no floor, and its two
+  headlines agree.
+
+Transparent and reference are numbers, not proof that nobody can hear a
+difference. They are given only when a blind listening record for the model
+shows listeners could not tell clone and target apart: at least 3 clips,
+at least 16 ABX trials each, and no clip scored better than chance at
+p < 0.05 (one-sided binomial). Without one the headline stops at close and
+the report names the tier awaiting a listening test. Record a test with
+
+```sh
+plugprint listening <model id> --clip "low pluck:16:9" --clip "band mix:16:7" --clip "vocal:16:8"
+plugprint exam <capture id> <model id>      # grade again with the record
+```
+
+Records live under the data root (`listening/`), not in the repository.
+The report also names the deepest precision target the test ESR meets
+(-60, -80 or -100 dB); these are targets, not grades.
+
+`plugprint run --grade NAME` (or `fit --grade`) keeps refining past the
+pass threshold until the dev ESR meets that grade's ESR limit (relative to
+the floor) with the usual margin, or the budget runs out; the pass
+thresholds and verdicts do not change.
 
 | Verdict | Rule |
 | --- | --- |

@@ -79,6 +79,7 @@ def main(argv: list[str] | None = None) -> int:
                      "report_id": report["id"], "seconds": round(time.monotonic() - t0),
                      "reasons": report["verdict"]["reasons"][:6],
                      "grade": (report["metrics"].get("grade") or {}).get("name"),
+                     "grade_numeric": (report["metrics"].get("grade") or {}).get("numeric"),
                      "aliasing": (report["metrics"].get("oversampler") or {}),
                      "enhanced": {k: report["metrics"]["enhanced"][k] for k in ("outcome", "test_esr")}
                      if report["metrics"].get("enhanced") else None,

@@ -1,4 +1,4 @@
-"""Command line: plugprint measure | fit | exam | run | render | export | report | plugin | pack | unpack."""
+"""Command line: plugprint measure | fit | exam | run | render | listening | export | report | plugin | pack | unpack."""
 from __future__ import annotations
 
 import argparse
@@ -172,10 +172,19 @@ def print_report(rep: dict) -> None:
               + (f", {r['probes']} probes" if r.get("probes") else "") + f" (capture {r['capture_id']})")
     g = mt.get("grade")
     if g:
+        prov = " (provisional)" if g.get("provisional") else ""
+        print(f"\n  grade: {g['name'] or 'none'} absolute, {g.get('relative') or 'none'} relative to the "
+              f"target's repeatability{prov}")
+        if g.get("awaiting_listening"):
+            print(f"    meets the {g['awaiting_listening']} numbers; that grade needs a blind listening record")
         lim = ", ".join(f"{k} {val:.0e}" for k, val in g["limits"].items())
-        print(f"\n  grade: {g['name'] or 'none'}" + (" (provisional)" if g.get("provisional") else "") + f"  ({lim}"
-              + (f"; raised by the repeatability floor: {', '.join(g['capped_by_floor'])}" if g["capped_by_floor"] else "")
-              + ")")
+        print(f"    test ESR limits: {lim}"
+              + (f"; raised by the repeatability floor: {', '.join(g['capped_by_floor'])}" if g["capped_by_floor"] else ""))
+        asp = g.get("aspects") or {}
+        if asp:
+            print("    aspects: " + ", ".join(f"{k} {v or 'none'}" for k, v in asp.items()))
+        if g.get("precision_db"):
+            print(f"    precision target met: -{g['precision_db']:.0f} dB ESR")
     print()
     for r in v.get("reasons", []):
         print(f"  - {r}")
@@ -231,6 +240,12 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--block", type=int, default=512)
     _plugin_args(p)
     p.set_defaults(reuse_settings=True)
+
+    p = sub.add_parser("listening", help="record a blind ABX listening test of a clone")
+    p.add_argument("model")
+    p.add_argument("--clip", action="append", required=True, metavar="NAME:TRIALS:CORRECT",
+                   help="one clip's result, such as 'low pluck:16:9'")
+    p.add_argument("--note", default="")
 
     p = sub.add_parser("export", help="copy a model package out of the data root")
     p.add_argument("model")
@@ -304,6 +319,20 @@ def main(argv: list[str] | None = None) -> int:
         info = render_file(args)
         say(f"wrote {info['samples']} samples, peak in {info['peak_in']:.3g}, out {info['peak_out']:.3g}, "
             f"latency removed {info['latency_removed']}")
+    elif args.cmd == "listening":
+        from .validate import listening
+        clips = []
+        for spec in args.clip:
+            name, _, rest = spec.rpartition(":")
+            name, _, trials = name.rpartition(":")
+            clips.append({"name": name, "trials": int(trials), "correct": int(rest)})
+        rec = listening.save(args.model, clips, args.note)
+        for c in rec["clips"]:
+            print(f"  {c['name']}: {c['correct']} of {c['trials']}, p = {c['p_value']:.3f}"
+                  + (" (told apart)" if c["told_apart"] else ""))
+        print("transparent grade allowed" if rec["transparent"] else
+              "transparent grade not allowed: " + "; ".join(rec["reasons"]))
+        print("run 'plugprint exam' again to grade with this record")
     elif args.cmd == "export":
         from .package import export_package
         out = export_package(args.model, args.destination, allow_third_party=args.allow_third_party)

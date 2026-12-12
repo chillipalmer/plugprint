@@ -145,20 +145,75 @@ def plan(split: str, cfg: DatasetConfig, generation: int = 0) -> list[Signal]:
     return out
 
 
+class Integrity:
+    """What the renders of one experiment actually did: non-finite samples,
+    truncation, retried renders and the output peak, plus a repeat null
+    when some renders were made twice."""
+
+    def __init__(self):
+        self.non_finite = 0
+        self.truncated = False
+        self.retries = 0
+        self.peak = 0.0
+        self.repeat_null_db: float | None = None
+        self.dropped: list[str] = []
+
+    def add(self, res) -> None:
+        self.non_finite += int(res.non_finite)
+        self.truncated |= bool(res.truncated)
+        self.retries += int(res.info.get("retries", 0))
+        out = np.asarray(res.output)
+        finite = out[np.isfinite(out)]
+        if len(finite):
+            self.peak = max(self.peak, float(np.max(np.abs(finite))))
+
+    def repeat(self, a: np.ndarray, b: np.ndarray) -> None:
+        from .analysis.core import null_db
+        v = null_db(a, b)
+        v = -400.0 if not np.isfinite(v) else round(float(v), 3)
+        self.repeat_null_db = v if self.repeat_null_db is None else max(self.repeat_null_db, v)
+
+    def record(self, floor_db: float | None) -> dict:
+        """The experiment record's integrity block. Without a repeat render
+        here, the capture's repeatability floor stands in, and says so."""
+        measured = self.repeat_null_db is not None
+        null = self.repeat_null_db if measured else floor_db
+        if null is not None and not np.isfinite(null):
+            null = -400.0
+        out = {"non_finite_samples": self.non_finite, "truncated": self.truncated,
+               "retried_renders": self.retries,
+               "peak_output_dbfs": round(20 * float(np.log10(self.peak)), 3) if self.peak > 0 else None,
+               "repeat_null_db": null, "repeat_null_source": "measured" if measured else "capture_floor"}
+        if self.dropped:
+            out["dropped_signals"] = list(self.dropped)
+        return out
+
+
+class RenderIntegrityError(RuntimeError):
+    pass
+
+
 def render_split(backend: RenderBackend, cfg: DatasetConfig, latency: int, split: str, generation: int = 0,
-                 progress=None) -> tuple[list[dict], list[dict]]:
-    """Render one split: (items for the capture, signal records)."""
+                 progress=None, integrity: Integrity | None = None) -> tuple[list[dict], list[dict]]:
+    """Render one split: (items for the capture, signal records). A render
+    with non-finite samples or truncated output stops the capture: a split
+    with holes in it would be scored as if complete."""
     say = progress or (lambda msg: None)
     fs = cfg.sample_rate
     nw = int(cfg.warmup_s * fs)
     items, sigs = [], []
+    integ = integrity if integrity is not None else Integrity()
     for sig in plan(split, cfg, generation):
         say(f"dataset {split} {sig.id}")
         warm = generate(f"{sig.id}_warm", "pink_noise", {"seconds": cfg.warmup_s, "peak_dbfs": -18.0},
                         seed=SPLIT_SEED_BASE[split] + 500, split=split).samples
         x = np.concatenate([warm, sig.samples]).astype(np.float32)
-        y = render(backend, x, sample_rate=fs, block_size=cfg.block_size, tail=latency).output
-        y = y[latency:]  # latency-compensated: y[n] answers x[n]
+        res = render(backend, x, sample_rate=fs, block_size=cfg.block_size, tail=latency)
+        integ.add(res)
+        if not res.ok:
+            raise RenderIntegrityError(f"{split} signal {sig.id}: {res.non_finite} non-finite samples, "
+                                       f"truncated {res.truncated}")
+        y = res.output[latency:]  # latency-compensated: y[n] answers x[n]
         in_sha = records.put_audio(x, fs)
         out_sha = records.put_audio(y, fs)
         items.append({"signal_id": sig.id, "input": f"blobs/{in_sha[:2]}/{in_sha}.wav",
@@ -173,9 +228,10 @@ def render_dataset(backend: RenderBackend, cfg: DatasetConfig, latency: int, pro
     replay it, and `warmup` says how many samples to skip when scoring."""
     out: dict = {"splits": {}, "experiments": []}
     for split in ("train", "dev", "diag", "test"):
-        items, sigs = render_split(backend, cfg, latency, split, progress=progress)
+        integ = Integrity()
+        items, sigs = render_split(backend, cfg, latency, split, progress=progress, integrity=integ)
         out["splits"][split] = items
-        out["experiments"].append({"split": split, "signals": sigs})
+        out["experiments"].append({"split": split, "signals": sigs, "integrity": integ})
     return out
 
 

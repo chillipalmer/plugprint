@@ -20,7 +20,7 @@ from dataclasses import replace
 
 from . import records
 from .capture import Capture, dataset_config_for
-from .dataset import DatasetView, render_split
+from .dataset import DatasetView, Integrity, render_split
 from .measure import MeasureConfig, Measurement, from_arrays, measure, to_arrays
 from .render import RenderBackend
 from .validate.backend import ModelBackend
@@ -60,7 +60,9 @@ def ensure_diagnostics(capture: Capture, backend: RenderBackend, progress=None) 
     if not splits.get("diag"):
         say("diagnostic split")
         cfg = dataset_config_for(capture)
-        items, sigs = render_split(backend, cfg, int(rec["render"]["alignment_samples"]), "diag", progress=say)
+        integ = Integrity()
+        items, sigs = render_split(backend, cfg, int(rec["render"]["alignment_samples"]), "diag", progress=say,
+                                   integrity=integ)
         splits["diag"] = items
         exp = {
             "schema": "plugprint.experiment/1", "id": records.new_id("exp"), "created_utc": records.utc_now(),
@@ -69,8 +71,7 @@ def ensure_diagnostics(capture: Capture, backend: RenderBackend, progress=None) 
             "state": {"initial": "warmed", "reset_procedure": "new_instance", "warmup_seconds": cfg.warmup_s,
                       "preconditioning_signal": "pink_noise_-18"},
             "signals": sigs,
-            "integrity": {"non_finite_samples": 0, "truncated": False,
-                          "repeat_null_db": rec["profile"]["repeatability_floor_db"]},
+            "integrity": integ.record(rec["profile"]["repeatability_floor_db"]),
         }
         records.write_record(exp)
         new["experiments"] = list(rec["experiments"]) + [exp["id"]]

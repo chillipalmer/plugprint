@@ -241,7 +241,14 @@ alignment and added to the training split only, in a new capture record that
 names its parent and lists every probe with its round, reason and the row it
 aims at. The dev, diagnostic and test splits are copied unchanged (the run
 checks the test split is identical) and the measurements are shared. Probes stay below
-full scale unless the target passed the headroom check. A run renders at
+full scale unless the target passed the headroom check. The probe
+experiment's integrity block reports what the renders did: non-finite
+samples, truncation, retried renders, output peak and a repeat null
+measured by rendering the first two probes twice. A probe whose render has
+non-finite samples or is truncated is listed as dropped and left out of
+training. Dataset experiments carry the same measured block (their repeat
+null is the capture's repeatability floor, and says so), and a broken
+dataset render stops the capture. A run renders at
 most 20% of the original dataset's length in probes, shared across the
 rounds and between the failing rows, and the first fit gets 80% of the
 compute budget. Each probe round continues from the best clone so far

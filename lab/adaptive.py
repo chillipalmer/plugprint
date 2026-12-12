@@ -36,13 +36,15 @@ import numpy as np
 
 from . import records
 from .capture import Capture
-from .dataset import SPLIT_SEED_BASE, DatasetView, _segment
+from .dataset import SPLIT_SEED_BASE, DatasetView, Integrity, _segment
 from .render import RenderBackend, render
 from .signals import generate
 from .signals.generators import Signal
 
 MAX_ROUNDS = 3
 EXTRA_SHARE = 0.2
+#: probes rendered twice per round, for a measured repeat null
+REPEAT_PROBES = 2
 PROBE_SEED_BASE = 41_000
 PROBE_S = 2.0
 WARMUP_S = 1.0
@@ -193,12 +195,24 @@ def add_probes(capture: Capture, backend: RenderBackend, probes: list[tuple], pr
     align = int(rec["render"]["alignment_samples"])
     nw = int(WARMUP_S * fs)
     items, sigs, log = [], [], []
+    integ = Integrity()
     for sig, why in probes:
         say(f"probe {sig.id}: {why['reason']}")
         warm = generate(f"{sig.id}_warm", "pink_noise", {"seconds": WARMUP_S, "peak_dbfs": -18.0},
                         seed=SPLIT_SEED_BASE["train"] + 500, split="train").samples
         x = np.concatenate([warm, sig.samples]).astype(np.float32)
-        y = render(backend, x, sample_rate=fs, block_size=rec["render"]["block_size"], tail=align).output[align:]
+        res = render(backend, x, sample_rate=fs, block_size=rec["render"]["block_size"], tail=align)
+        integ.add(res)
+        if not res.ok:
+            # A broken render is recorded and left out of training.
+            say(f"probe {sig.id} dropped: {res.non_finite} non-finite samples, truncated {res.truncated}")
+            integ.dropped.append(sig.id)
+            continue
+        y = res.output[align:]
+        if len(items) < REPEAT_PROBES:
+            again = render(backend, x, sample_rate=fs, block_size=rec["render"]["block_size"], tail=align)
+            integ.add(again)
+            integ.repeat(y, again.output[align:])
         in_sha, out_sha = records.put_audio(x, fs), records.put_audio(y, fs)
         items.append({"signal_id": sig.id, "input": f"blobs/{in_sha[:2]}/{in_sha}.wav",
                       "output": f"blobs/{out_sha[:2]}/{out_sha}.wav", "seconds": len(x) / fs, "warmup": nw})
@@ -211,8 +225,7 @@ def add_probes(capture: Capture, backend: RenderBackend, probes: list[tuple], pr
         "state": {"initial": "warmed", "reset_procedure": "new_instance", "warmup_seconds": WARMUP_S,
                   "preconditioning_signal": "pink_noise_-18"},
         "signals": sigs,
-        "integrity": {"non_finite_samples": 0, "truncated": False,
-                      "repeat_null_db": rec["profile"]["repeatability_floor_db"]},
+        "integrity": integ.record(rec["profile"]["repeatability_floor_db"]),
     }
     records.write_record(exp)
     splits = {k: list(v) for k, v in rec["splits"].items()}

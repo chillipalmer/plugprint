@@ -277,6 +277,20 @@
         "retried_renders": {
           "type": "integer",
           "minimum": 0
+        },
+        "repeat_null_source": {
+          "enum": [
+            "measured",
+            "capture_floor"
+          ],
+          "description": "Whether repeat_null_db was measured on these signals or copied from the capture's repeatability floor"
+        },
+        "dropped_signals": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Signals whose render failed integrity and were left out of the dataset"
         }
       }
     }

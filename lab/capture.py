@@ -4,7 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 
 from . import records
-from .dataset import DatasetConfig, render_dataset, render_split, exam_fingerprint
+from .dataset import DatasetConfig, Integrity, exam_fingerprint, render_dataset, render_split
 from .measure import MeasureConfig, Measurement, from_arrays, measure, pre_ring_start, to_arrays
 from .render import RenderBackend
 from .taxonomy import behaviour_profile
@@ -51,8 +51,7 @@ def run_capture(backend: RenderBackend, measure_cfg: MeasureConfig, dataset_cfg:
             "state": {"initial": "warmed", "reset_procedure": "new_instance", "warmup_seconds": dataset_cfg.warmup_s,
                       "preconditioning_signal": "pink_noise_-18"},
             "signals": group["signals"],
-            "integrity": {"non_finite_samples": 0, "truncated": False,
-                          "repeat_null_db": profile["repeatability_floor_db"]},
+            "integrity": group["integrity"].record(profile["repeatability_floor_db"]),
         }
         records.write_record(rec)
         exp_ids.append(rec["id"])
@@ -108,8 +107,9 @@ def new_test_split(capture: Capture, backend: RenderBackend, progress=None) -> C
     rec = capture.record
     gen = int(rec.get("test_generation", 0)) + 1
     cfg = dataset_config_for(capture)
+    integ = Integrity()
     items, sigs = render_split(backend, cfg, int(rec["render"]["alignment_samples"]), "test", generation=gen,
-                               progress=progress)
+                               progress=progress, integrity=integ)
     exp = {
         "schema": "plugprint.experiment/1", "id": records.new_id("exp"), "created_utc": records.utc_now(),
         "code_version": records.code_version(), "target": rec["target"], "purpose": f"dataset_test_gen{gen}",
@@ -117,8 +117,7 @@ def new_test_split(capture: Capture, backend: RenderBackend, progress=None) -> C
         "state": {"initial": "warmed", "reset_procedure": "new_instance", "warmup_seconds": cfg.warmup_s,
                   "preconditioning_signal": "pink_noise_-18"},
         "signals": sigs,
-        "integrity": {"non_finite_samples": 0, "truncated": False,
-                      "repeat_null_db": rec["profile"]["repeatability_floor_db"]},
+        "integrity": integ.record(rec["profile"]["repeatability_floor_db"]),
     }
     records.write_record(exp)
     splits = {k: list(v) for k, v in rec["splits"].items()}

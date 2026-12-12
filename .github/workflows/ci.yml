@@ -20,15 +20,15 @@ jobs:
         with:
           fetch-depth: 0
       - name: Scan tracked files
-        run: python3 tools/privacy_scan.py --tree
+        run: python3 tools/privacy_scan.py --tree --require-denylists
       - name: Scan pushed commits (messages, identities, changed files)
         run: |
           if [ "${{ github.event_name }}" = "pull_request" ]; then
-            python3 tools/privacy_scan.py --range "${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }}"
+            python3 tools/privacy_scan.py --require-denylists --range "${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }}"
           elif [ -n "${{ github.event.before }}" ] && ! echo "${{ github.event.before }}" | grep -q '^0*$'; then
-            python3 tools/privacy_scan.py --range "${{ github.event.before }}..${{ github.sha }}"
+            python3 tools/privacy_scan.py --require-denylists --range "${{ github.event.before }}..${{ github.sha }}"
           else
-            python3 tools/privacy_scan.py --range "${{ github.sha }}"
+            python3 tools/privacy_scan.py --require-denylists --range "${{ github.sha }}"
           fi
       - name: Import boundaries
         run: python3 tools/check_boundaries.py

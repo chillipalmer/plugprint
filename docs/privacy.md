@@ -21,8 +21,9 @@ Both denylists live outside the repository, one entry per line:
 - `$PLUGPRINT_DATA/privacy/names.txt` for names of other software and companies
 
 CI reads the same lists from the repository secrets `PLUGPRINT_DENY_IDENTIFIERS`
-and `PLUGPRINT_DENY_NAMES`. Without them the scanner warns and the identifier
-and name rules are inactive.
+and `PLUGPRINT_DENY_NAMES` and runs the scanner with `--require-denylists`, so
+CI fails closed: without both lists the privacy job fails. Locally, without
+them, the scanner warns and the identifier and name rules are inactive.
 
 ## Release gate
 

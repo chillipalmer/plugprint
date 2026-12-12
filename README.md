@@ -17,7 +17,7 @@ python -m venv .venv && . .venv/bin/activate
 pip install -e ".[dev]"
 sh tools/setup_repo.sh      # repository-local identity and privacy hooks
 pytest                      # fast suite
-pytest -m slow              # long fits
+pytest -m slow              # long fits: run locally before a milestone closes (not in CI)
 ```
 
 Runtime data (captures, datasets, models, reports) is written under the data
@@ -46,6 +46,25 @@ Each run ends in a verdict: pass, pass with limits, partially modelled, fail
 (still improving), budget exhausted, inconclusive (the model families tried
 stopped improving) or unmodellable (the behaviour rules out a fixed-setting
 model), with the reasons and the evidence. See docs/models.md.
+
+## Current limits
+
+These are limits of the lab as built today, not claims that the behaviour
+cannot be modelled:
+
+- one mono input and output; independent stereo channels and sidechain
+  inputs are switched off
+- one fixed setting per clone; knob-conditioned clones are a later milestone
+- renders run in the host's offline mode at the capture's sample rate and
+  block size; real-time mode and other rates are not yet compared
+- behaviour that changes between identical renders (noise, drift,
+  modulation) or whose memory is longer than 2 s is reported as
+  unmodellable in snapshot mode rather than modelled
+- grades are numeric; transparent and reference also need a blind listening
+  record (docs/models.md)
+
+These are different from the verdicts a run reaches: a clone that fails
+does so for the families and budget tried, and the report says which.
 
 ## Layout
 

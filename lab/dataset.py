@@ -30,6 +30,9 @@ TEST_GENERATION_STEP = 100_000
 
 TRAIN_FAMILIES = ["noise_gauss", "level_walk", "music_a", "noise_uniform", "transients", "sweep", "noise_laplace", "tone_walk"]
 TEST_FAMILIES = ["music_b", "noise_band", "transients_fast", "level_walk_fine"]
+#: optional training families, added to train and dev on request (never to
+#: the held-out splits): material a default capture has too little of
+EXTRA_FAMILIES = ["decays"]
 #: the diagnostic split uses the held-out generators with its own seeds
 DIAG_FAMILIES = TEST_FAMILIES
 HELD_OUT_SPLITS = ("diag", "test")
@@ -51,6 +54,8 @@ class DatasetConfig:
     #: training families to leave out of train and dev (ablations); the test
     #: split has its own families and never changes
     exclude_families: tuple[str, ...] = ()
+    #: optional families (EXTRA_FAMILIES) added to train and dev
+    extra_families: tuple[str, ...] = ()
 
     @classmethod
     def preset(cls, name: str) -> "DatasetConfig":
@@ -105,6 +110,9 @@ def _segment_base(family, seconds, seed, split, idx, rng) -> Signal:
     if family == "transients_fast":
         return generate(sid, "transients", {"seconds": seconds, "peak_dbfs": float(rng.uniform(-12, 0)),
                                             "rate_hz": 9.0}, seed, split)
+    if family == "decays":
+        return generate(sid, "decaying_notes", {"seconds": seconds, "peak_dbfs": float(rng.uniform(-12, 0))},
+                        seed, split)
     if family == "sweep":
         return generate(sid, "exp_sweep", {"f0": 10.0, "f1": 23000.0, "seconds": seconds,
                                            "peak_dbfs": float(rng.uniform(-40, 0))}, None, split)
@@ -121,6 +129,11 @@ def plan(split: str, cfg: DatasetConfig, generation: int = 0) -> list[Signal]:
         if unknown:
             raise ValueError(f"unknown training families {sorted(unknown)}")
         families = [f for f in families if f not in cfg.exclude_families]
+    if split not in HELD_OUT_SPLITS and cfg.extra_families:
+        unknown = set(cfg.extra_families) - set(EXTRA_FAMILIES)
+        if unknown:
+            raise ValueError(f"unknown optional families {sorted(unknown)}")
+        families = families + [f for f in cfg.extra_families if f not in families]
     total = {"train": cfg.train_s, "dev": cfg.dev_s, "test": cfg.test_s, "diag": cfg.diag_s}[split]
     count = max(1, int(round(total / cfg.segment_s)))
     base = SPLIT_SEED_BASE[split] + TEST_GENERATION_STEP * generation

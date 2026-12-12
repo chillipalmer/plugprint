@@ -222,6 +222,44 @@ def synth_music(seconds: float, peak_dbfs: float, seed: int, voice: str = "a", f
     return _norm_peak(x, peak_dbfs)
 
 
+def decaying_notes(seconds: float, peak_dbfs: float, seed: int, fs: int = FS) -> np.ndarray:
+    """Struck or plucked notes left to ring: harmonic tones whose upper
+    harmonics die away faster than the fundamental, with long decays (0.3 to
+    3 s) that carry a level-dependent target slowly down through its whole
+    level range. Notes start from silence, over a previous note still
+    ringing, or in quick repeats, so the target's recovery is seen after
+    short and long histories alike. Mostly low pitches, where a
+    compressor's gain ripple and recovery are most exposed."""
+    rng = np.random.default_rng(seed)
+    n = int(round(seconds * fs))
+    x = np.zeros(n)
+    t = int(rng.uniform(0.0, 0.3) * fs)
+    while t < n:
+        f0 = float(np.exp(rng.uniform(np.log(30.0), np.log(1000.0)))) if rng.random() < 0.3 else \
+            float(np.exp(rng.uniform(np.log(30.0), np.log(250.0))))
+        tau = rng.uniform(0.3, 3.0)
+        bright = rng.uniform(1.0, 6.0)          # how much faster the top harmonics fade
+        k = np.arange(min(int(5 * tau * fs), n - t))
+        attack = 1 - np.exp(-k / (rng.uniform(0.0005, 0.01) * fs))
+        tone = np.zeros(len(k))
+        for h in range(1, 25):
+            if f0 * h >= 0.45 * fs:
+                break
+            a = h ** -rng.uniform(0.8, 1.8)
+            tone += a * np.exp(-k * (1 + bright * (h - 1) / 8) / (tau * fs)) * \
+                np.sin(2 * math.pi * f0 * h * k / fs + rng.uniform(0, 2 * math.pi))
+        x[t:t + len(k)] += attack * tone * 10 ** (rng.uniform(-12.0, 0.0) / 20)
+        mode = rng.random()
+        if mode < 0.35:
+            gap = tau * rng.uniform(3.0, 5.0)     # rings out to silence first
+        elif mode < 0.75:
+            gap = tau * rng.uniform(0.5, 2.0)     # struck again while still ringing
+        else:
+            gap = rng.uniform(0.08, 0.3)          # quick repeats build up history
+        t += int(gap * fs)
+    return _norm_peak(x, peak_dbfs)
+
+
 def asym_tone(freq: float, samples: int, peak_dbfs: float, second: float = 0.5, phase: float = 0.0,
               fs: int = FS, seed=None) -> np.ndarray:
     """A sine plus `second` times its second harmonic: positive and negative
@@ -238,9 +276,10 @@ GENERATORS = {
     "silence": silence, "sine": sine, "exp_sweep": exp_sweep, "two_tone": two_tone, "asym_tone": asym_tone,
     "level_steps": level_steps, "pink_noise": pink_noise, "noise": noise,
     "level_walk_noise": level_walk_noise, "tone_walk": tone_walk, "transients": transients, "synth_music": synth_music,
+    "decaying_notes": decaying_notes,
 }
 
-SEEDED = {"pink_noise", "noise", "level_walk_noise", "tone_walk", "transients", "synth_music"}
+SEEDED = {"pink_noise", "noise", "level_walk_noise", "tone_walk", "transients", "synth_music", "decaying_notes"}
 
 
 @dataclass

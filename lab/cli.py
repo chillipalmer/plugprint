@@ -6,6 +6,7 @@ import json
 import re
 import sys
 import time
+from dataclasses import replace
 
 from . import records
 
@@ -200,6 +201,8 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("measure", help="run the measurement protocol and render the dataset")
     p.add_argument("target", help="benchmark id such as B06, or kind:ref")
     p.add_argument("--preset", choices=["full", "quick"], default="full")
+    p.add_argument("--add-family", action="append", default=[], metavar="FAMILY",
+                   help="add an optional training family, such as decays (ringing notes)")
     _plugin_args(p)
 
     p = sub.add_parser("fit", help="fit a model to a capture")
@@ -229,6 +232,8 @@ def main(argv: list[str] | None = None) -> int:
                    help="when the clone misses, probe the target where it missed and fit again")
     p.add_argument("--exclude-family", action="append", default=[], metavar="FAMILY",
                    help="leave a training family out of the dataset (ablation)")
+    p.add_argument("--add-family", action="append", default=[], metavar="FAMILY",
+                   help="add an optional training family, such as decays (ringing notes)")
     _plugin_args(p)
 
     p = sub.add_parser("render", help="render a sound file through a target or a clone")
@@ -277,7 +282,8 @@ def main(argv: list[str] | None = None) -> int:
         from .dataset import DatasetConfig
         from .measure import MeasureConfig
         cap = run_capture(_backend(args)[2], MeasureConfig.preset(args.preset),
-                          DatasetConfig.preset(args.preset), progress=say)
+                          replace(DatasetConfig.preset(args.preset), extra_families=tuple(args.add_family)),
+                          progress=say)
         print(cap.record["id"])
         print(json.dumps({k: v for k, v in cap.record["profile"].items() if k != "evidence"}, indent=2))
     elif args.cmd == "fit":
@@ -313,7 +319,8 @@ def main(argv: list[str] | None = None) -> int:
         from .pipeline import run
         kind, ref, backend = _backend(args)
         rep = run(kind, ref, preset=args.preset, budget_s=args.budget, progress=say, backend=backend,
-                  grade=args.grade, adaptive=args.adaptive, exclude_families=tuple(args.exclude_family))
+                  grade=args.grade, adaptive=args.adaptive, exclude_families=tuple(args.exclude_family),
+                  extra_families=tuple(args.add_family))
         print_report(rep)
     elif args.cmd == "render":
         info = render_file(args)

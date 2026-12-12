@@ -71,6 +71,8 @@ def run_capture(backend: RenderBackend, measure_cfg: MeasureConfig, dataset_cfg:
     }
     if dataset_cfg.exclude_families:
         cap["excluded_families"] = list(dataset_cfg.exclude_families)
+    if dataset_cfg.extra_families:
+        cap["extra_families"] = list(dataset_cfg.extra_families)
     records.write_record(cap)
     return Capture(cap, m)
 
@@ -95,7 +97,8 @@ def dataset_config_for(capture: Capture) -> DatasetConfig:
                          diag_s=length("diag") or max(segment, round(test_s / 2 / segment) * segment),
                          segment_s=segment, warmup_s=warm, sample_rate=fs, block_size=int(rec["render"]["block_size"]),
                          max_peak_dbfs=6.0 if rec["profile"].get("headroom_ok") else 0.0,
-                         exclude_families=tuple(rec.get("excluded_families", ())))
+                         exclude_families=tuple(rec.get("excluded_families", ())),
+                         extra_families=tuple(rec.get("extra_families", ())))
 
 
 def new_test_split(capture: Capture, backend: RenderBackend, progress=None) -> Capture:

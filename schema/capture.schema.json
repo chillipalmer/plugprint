@@ -351,6 +351,13 @@
       },
       "description": "Training families left out of the dataset (ablations)"
     },
+    "extra_families": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Optional training families added to train and dev"
+    },
     "test_generation": {
       "type": "integer",
       "minimum": 0,

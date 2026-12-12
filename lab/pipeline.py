@@ -116,24 +116,27 @@ def enhanced_variant(model):
 
 def run(kind: str, ref: str, preset: str = "full", budget_s: float = 7200.0, progress=None,
         resume: bool = True, backend=None, grade: str | None = None, adaptive: bool = False,
-        exclude_families: tuple[str, ...] = ()) -> dict:
+        exclude_families: tuple[str, ...] = (), extra_families: tuple[str, ...] = ()) -> dict:
     """With `resume`, a run of the same target and preset that was stopped
     part way (by the same code version) reuses its capture and continues
     fitting after its last finished round. Pass `backend` to render through
     an already configured backend (a plugin at fixed settings) instead of
     opening one by kind and ref. With `adaptive`, a clone that is not a pass
     gets up to three rounds of probes aimed at its misses (lab.adaptive).
-    `exclude_families` leaves training families out (ablations)."""
+    `exclude_families` leaves training families out (ablations);
+    `extra_families` adds optional ones (lab.dataset.EXTRA_FAMILIES)."""
     t0 = time.monotonic()
     backend = backend if backend is not None else open_backend(kind, ref)
-    key = f"run_{kind}_{ref}_{preset}" + ("_no_" + "_".join(exclude_families) if exclude_families else "")
+    key = f"run_{kind}_{ref}_{preset}" + ("_no_" + "_".join(exclude_families) if exclude_families else "") \
+        + ("_with_" + "_".join(extra_families) if extra_families else "")
     state = checkpoint.load(key) if resume else None
     if state:
         capture = load_capture(state["capture_id"])
         if progress:
             progress(f"resuming with capture {state['capture_id']}")
     else:
-        dcfg = replace(DatasetConfig.preset(preset), exclude_families=tuple(exclude_families))
+        dcfg = replace(DatasetConfig.preset(preset), exclude_families=tuple(exclude_families),
+                       extra_families=tuple(extra_families))
         capture = run_capture(backend, MeasureConfig.preset(preset), dcfg, progress=progress)
         if resume:
             checkpoint.save(key, {"capture_id": capture.record["id"]})

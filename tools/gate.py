@@ -59,12 +59,17 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--budget", type=float, default=7200.0, help="compute budget per benchmark, seconds")
     ap.add_argument("--fresh", action="store_true", help="ignore the previous summary")
     ap.add_argument("--adaptive", action="store_true", help="probe and refit clones that miss")
+    ap.add_argument("--test-generation", type=int, default=0, metavar="N",
+                    help="render each test split with generation N's seeds (a re-examination on test "
+                         "material no earlier development has seen)")
     ap.add_argument("--exclude-family", action="append", default=[], metavar="FAMILY",
                     help="leave a training family out of every dataset (ablation)")
     args = ap.parse_args(argv)
 
     refs = args.only or api.available()
-    tag = args.preset + ("_adaptive" if args.adaptive else "") + "".join(f"_no_{f}" for f in args.exclude_family)
+    tag = (args.preset + ("_adaptive" if args.adaptive else "")
+           + (f"_test{args.test_generation}" if args.test_generation else "")
+           + "".join(f"_no_{f}" for f in args.exclude_family))
     path = summary_path(tag)
     done = {} if args.fresh else load(path)
     for ref in refs:
@@ -74,7 +79,8 @@ def main(argv: list[str] | None = None) -> int:
         t0 = time.monotonic()
         start = lambda m, ref=ref, t0=t0: print(f"  [{ref} {time.monotonic() - t0:7.0f}s] {m}", flush=True)
         report = run("benchmark", ref, preset=args.preset, budget_s=args.budget, progress=start,
-                     adaptive=args.adaptive, exclude_families=tuple(args.exclude_family))
+                     adaptive=args.adaptive, exclude_families=tuple(args.exclude_family),
+                     test_generation=args.test_generation)
         done[ref] = {"outcome": report["verdict"]["outcome"], "accepted": accepted(ref, report),
                      "report_id": report["id"], "seconds": round(time.monotonic() - t0),
                      "reasons": report["verdict"]["reasons"][:6],

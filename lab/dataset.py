@@ -56,6 +56,8 @@ class DatasetConfig:
     exclude_families: tuple[str, ...] = ()
     #: optional families (EXTRA_FAMILIES) added to train and dev
     extra_families: tuple[str, ...] = ()
+    #: test split seed generation (0 is the original; see plan)
+    test_generation: int = 0
 
     @classmethod
     def preset(cls, name: str) -> "DatasetConfig":
@@ -229,7 +231,9 @@ def render_dataset(backend: RenderBackend, cfg: DatasetConfig, latency: int, pro
     out: dict = {"splits": {}, "experiments": []}
     for split in ("train", "dev", "diag", "test"):
         integ = Integrity()
-        items, sigs = render_split(backend, cfg, latency, split, progress=progress, integrity=integ)
+        gen = cfg.test_generation if split == "test" else 0
+        items, sigs = render_split(backend, cfg, latency, split, generation=gen, progress=progress,
+                                   integrity=integ)
         out["splits"][split] = items
         out["experiments"].append({"split": split, "signals": sigs, "integrity": integ})
     return out

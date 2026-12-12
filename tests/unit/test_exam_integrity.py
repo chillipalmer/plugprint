@@ -167,3 +167,17 @@ def test_a_reused_test_split_gives_a_provisional_grade_until_a_new_generation():
     third = pipeline.validate(fresh, man, model, fit_history=[], budget_exhausted=False)
     assert third["metrics"]["exam"]["reused"] is False and third["metrics"]["exam"]["test_generation"] == 1
     assert "provisional" not in third["metrics"]["grade"]
+
+
+def test_a_capture_can_start_on_a_later_test_generation():
+    from lab.capture import run_capture
+    from lab.measure import MeasureConfig
+    from lab.render import open_backend
+    cfg = replace(DatasetConfig.preset("quick"), train_s=10.0, dev_s=5.0, test_s=5.0, diag_s=5.0)
+    backend = open_backend("benchmark", "B03")
+    a = run_capture(backend, MeasureConfig.preset("quick"), cfg)
+    b = run_capture(backend, MeasureConfig.preset("quick"), replace(cfg, test_generation=2))
+    assert b.record["test_generation"] == 2 and "test_generation" not in a.record
+    for split in ("train", "dev", "diag"):
+        assert a.record["splits"][split] == b.record["splits"][split]
+    assert exam_fingerprint(a.record["splits"]) != exam_fingerprint(b.record["splits"])

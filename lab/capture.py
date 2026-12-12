@@ -72,6 +72,8 @@ def run_capture(backend: RenderBackend, measure_cfg: MeasureConfig, dataset_cfg:
         cap["excluded_families"] = list(dataset_cfg.exclude_families)
     if dataset_cfg.extra_families:
         cap["extra_families"] = list(dataset_cfg.extra_families)
+    if dataset_cfg.test_generation:
+        cap["test_generation"] = int(dataset_cfg.test_generation)
     records.write_record(cap)
     return Capture(cap, m)
 

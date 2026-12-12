@@ -82,7 +82,7 @@ def main(argv: list[str] | None = None) -> int:
                      "aliasing": (report["metrics"].get("oversampler") or {}),
                      "enhanced": {k: report["metrics"]["enhanced"][k] for k in ("outcome", "test_esr")}
                      if report["metrics"].get("enhanced") else None,
-                     "adaptive": [{k: r.get(k) for k in ("round", "outcome", "test_esr", "probes")}
+                     "adaptive": [{k: r.get(k) for k in ("round", "outcome", "diag_esr", "probes")}
                                   for r in report["metrics"].get("adaptive", [])] or None}
         save(path, done)
         print(f"{ref}: {done[ref]['outcome']} ({'accepted' if done[ref]['accepted'] else 'NOT accepted'}, "

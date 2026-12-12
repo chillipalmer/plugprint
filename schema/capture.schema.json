@@ -267,6 +267,36 @@
               }
             }
           }
+        },
+        "diag": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "signal_id",
+              "input",
+              "output"
+            ],
+            "properties": {
+              "signal_id": {
+                "type": "string"
+              },
+              "input": {
+                "type": "string",
+                "pattern": "^(?![/\\\\~])(?![A-Za-z]:)(?!.*\\.\\.)[^\\0]+$",
+                "description": "Path relative to the data root"
+              },
+              "output": {
+                "type": "string",
+                "pattern": "^(?![/\\\\~])(?![A-Za-z]:)(?!.*\\.\\.)[^\\0]+$",
+                "description": "Path relative to the data root"
+              },
+              "seconds": {
+                "type": "number"
+              }
+            }
+          },
+          "description": "Diagnostic split: steers adaptive experiments; never used to fit or to grade"
         }
       }
     },
@@ -320,6 +350,28 @@
         "type": "string"
       },
       "description": "Training families left out of the dataset (ablations)"
+    },
+    "test_generation": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Seed generation of the test split; a new one is rendered when development resumes after an exam"
+    },
+    "diag_measurements": {
+      "type": "string",
+      "pattern": "^(?![/\\\\~])(?![A-Za-z]:)(?!.*\\.\\.)[^\\0]+$",
+      "description": "Diagnostic measurement of the target on an offset tone grid (adaptive experiments only)"
+    },
+    "parent_test": {
+      "type": "object",
+      "description": "The test split this capture's test split replaced",
+      "properties": {
+        "generation": {
+          "type": "integer"
+        },
+        "fingerprint": {
+          "type": "string"
+        }
+      }
     }
   }
 }

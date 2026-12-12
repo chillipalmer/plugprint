@@ -4,7 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 
 from . import records
-from .dataset import DatasetConfig, render_dataset
+from .dataset import DatasetConfig, render_dataset, render_split, exam_fingerprint
 from .measure import MeasureConfig, Measurement, from_arrays, measure, pre_ring_start, to_arrays
 from .render import RenderBackend
 from .taxonomy import behaviour_profile
@@ -79,3 +79,51 @@ def load_capture(capture_id: str) -> Capture:
     rec = records.read_record("captures", capture_id)
     sha = rec["measurements"].rsplit("/", 1)[1][:-4]
     return Capture(rec, from_arrays(records.get_arrays(sha)))
+
+
+def dataset_config_for(capture: Capture) -> DatasetConfig:
+    """The dataset settings a capture was rendered with, read back from its
+    splits, so more material can be rendered to match."""
+    rec = capture.record
+    fs = int(rec["render"]["sample_rate_hz"])
+    dev = rec["splits"]["dev"]
+    warm = int(dev[0].get("warmup", fs)) / fs if dev else 1.0
+    segment = float(dev[0]["seconds"]) - warm if dev else 10.0
+    length = lambda split: sum(float(i["seconds"]) - int(i.get("warmup", 0)) / fs for i in rec["splits"].get(split, []))
+    test_s = length("test") or 120.0
+    return DatasetConfig(train_s=length("train"), dev_s=length("dev"), test_s=test_s,
+                         diag_s=length("diag") or max(segment, round(test_s / 2 / segment) * segment),
+                         segment_s=segment, warmup_s=warm, sample_rate=fs, block_size=int(rec["render"]["block_size"]),
+                         max_peak_dbfs=6.0 if rec["profile"].get("headroom_ok") else 0.0,
+                         exclude_families=tuple(rec.get("excluded_families", ())))
+
+
+def new_test_split(capture: Capture, backend: RenderBackend, progress=None) -> Capture:
+    """A copy of the capture with a newly rendered test split (the next
+    generation: same generators, new seeds), for an exam that no earlier
+    development step can have seen. Everything else is kept."""
+    rec = capture.record
+    gen = int(rec.get("test_generation", 0)) + 1
+    cfg = dataset_config_for(capture)
+    items, sigs = render_split(backend, cfg, int(rec["render"]["alignment_samples"]), "test", generation=gen,
+                               progress=progress)
+    exp = {
+        "schema": "plugprint.experiment/1", "id": records.new_id("exp"), "created_utc": records.utc_now(),
+        "code_version": records.code_version(), "target": rec["target"], "purpose": f"dataset_test_gen{gen}",
+        "render": {**rec["render"]},
+        "state": {"initial": "warmed", "reset_procedure": "new_instance", "warmup_seconds": cfg.warmup_s,
+                  "preconditioning_signal": "pink_noise_-18"},
+        "signals": sigs,
+        "integrity": {"non_finite_samples": 0, "truncated": False,
+                      "repeat_null_db": rec["profile"]["repeatability_floor_db"]},
+    }
+    records.write_record(exp)
+    splits = {k: list(v) for k, v in rec["splits"].items()}
+    splits["test"] = items
+    new = {**rec, "id": records.new_id("cap"), "created_utc": records.utc_now(),
+           "code_version": records.code_version(), "experiments": list(rec["experiments"]) + [exp["id"]],
+           "splits": splits, "test_generation": gen,
+           "parent_test": {"generation": gen - 1, "fingerprint": exam_fingerprint(rec["splits"])},
+           "parent_capture": rec.get("parent_capture", rec["id"])}
+    records.write_record(new)
+    return Capture(new, capture.measurement)

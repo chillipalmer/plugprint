@@ -17,4 +17,4 @@ def test_fit_view_cannot_open_test_split():
     assert view.pairs("train") == []
     with pytest.raises(SplitLocked):
         view.pairs("test")
-    assert DatasetView({"test": []}, "validate").pairs("test") == []
+    assert DatasetView({"test": []}, "exam").pairs("test") == []

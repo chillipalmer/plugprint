@@ -155,13 +155,51 @@ their iterations, and level-dependent fits stop their detector polishes and
 keep the best point so far. When a family stalls and the schedule holds
 another family, the next family is tried before the run stops.
 
+## Splits and the final exam
+
+A capture's material is split four ways, and each split has one job:
+
+| Split | Job |
+|---|---|
+| train | fits weights and coefficients |
+| dev | picks families, rounds, oversamplers and grade targets |
+| diag | steers adaptive experiments and picks between their rounds |
+| test | the final exam, sealed until the clone is frozen |
+
+The diagnostic and test splits use generators the training material does
+not, with different seeds from each other. A dataset view opened for
+fitting can read only train and dev; one opened for diagnostics adds diag;
+only the exam (`lab/validate/run.py`) opens the test split, and
+`tools/check_boundaries.py` fails if fitting, adaptive or diagnostic code
+imports the exam or any other module opens an exam view.
+
+The exam scores the saved package, not a model in memory. Its report
+records the test split's fingerprint and generation. When that test split
+has already examined another model (the authentic and enhanced packages of
+one fit count as one), the grade is marked provisional: development that
+went on after the first exam may have been steered by it. An independent
+exam needs a new test generation, the same generators with new seeds:
+
+```sh
+plugprint exam <capture id> <model id> --new-test --target plugin:NAME --bundle <path>
+```
+
+This renders the new test split through the target (with the settings
+stored under its label), writes a capture that differs only in its test
+split, and examines the model on it.
+
 ## Adaptive experiments
 
 `plugprint run TARGET --adaptive` (and `tools/gate.py --adaptive`) gives a
-clone that is not a pass up to three rounds of probes aimed at its misses.
-Each failing check row keeps the (frequency, level) conditions it failed at,
-and the dev split's worst segments name the material the model handles
-worst. Both map to probes:
+clone that is not a pass on diagnostics up to three rounds of probes aimed
+at its misses. Before the first round the target is measured once more on a
+diagnostic grid, a sixth of an octave and 3 dB away from the exam's tones
+and levels, and the diagnostic split is rendered if the capture lacks one.
+Each clone is then judged on that grid and on the diagnostic split, never
+on the exam's measurement or the test split. Each failing diagnostic row
+keeps the (frequency, level) conditions it failed at, and the dev split's
+worst segments name the material the model handles worst. Both map to
+probes:
 
 | Miss | Probe |
 |---|---|
@@ -176,15 +214,16 @@ worst. Both map to probes:
 Probes are rendered through the target with the dataset's warm-up and
 alignment and added to the training split only, in a new capture record that
 names its parent and lists every probe with its round, reason and the row it
-aims at. The dev and test splits are copied unchanged (the run checks the
-test split is identical) and the measurement is shared. Probes stay below
+aims at. The dev, diagnostic and test splits are copied unchanged (the run
+checks the test split is identical) and the measurements are shared. Probes stay below
 full scale unless the target passed the headroom check. A run renders at
 most 20% of the original dataset's length in probes, shared across the
 rounds and between the failing rows, and the first fit gets 80% of the
 compute budget. Each probe round continues from the best clone so far
 (same family, shape and oversampler) rather than fitting from scratch. The
-report kept is the best one by verdict, then test ESR, and its metrics list
-every round.
+clone kept is the best one by diagnostic verdict, then diagnostic ESR; only
+then is it examined, once, and the exam report lists every round with its
+diagnostic results.
 
 `--exclude-family FAMILY` leaves a training family out of the train and dev
 splits, for ablations (the test split never changes).

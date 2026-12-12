@@ -152,6 +152,19 @@ def read_record(kind_or_schema: str, record_id: str) -> dict:
     return record
 
 
+def iter_records(kind_or_schema: str):
+    """Every stored record of one kind, unvalidated, in file-name order."""
+    sub = RECORD_DIRS.get(kind_or_schema, kind_or_schema)
+    folder = data_root() / "records" / sub
+    if not folder.is_dir():
+        return
+    for path in sorted(folder.glob("*.json")):
+        try:
+            yield json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+
+
 # ---------------------------------------------------------------- blob store
 
 

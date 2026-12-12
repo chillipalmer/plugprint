@@ -15,10 +15,17 @@ to probes:
                                        frequencies and levels
     worst dev segments              -> more of that material, new seeds
 
-The test split is rendered before any probe and never changes. Every probe
-is recorded with its generator, arguments, seed, round and the row it aims
-at. A run makes at most MAX_ROUNDS probe rounds and renders at most
-EXTRA_SHARE of the original dataset's length in probes.
+Adaptive experiments never see the final exam. Misses are read from a
+diagnostic report (lab.diagnose): ESR on the diagnostic split and the clone
+measured on a tone grid offset from the exam's. Rounds are compared, the run
+stops and the next round starts from the best model by that report alone.
+The test split never changes, and the exam (lab.validate.run) runs once,
+after the run has chosen and frozen its model; this module may not import
+it (tools/check_boundaries.py).
+
+Every probe is recorded with its generator, arguments, seed, round and the
+row it aims at. A run makes at most MAX_ROUNDS probe rounds and renders at
+most EXTRA_SHARE of the original dataset's length in probes.
 """
 from __future__ import annotations
 
@@ -221,54 +228,70 @@ def add_probes(capture: Capture, backend: RenderBackend, probes: list[tuple], pr
 
 
 def better(a: dict, b: dict) -> bool:
-    """True when report a is better than report b."""
+    """True when diagnostic report a is better than diagnostic report b:
+    a better verdict on the diagnostic rows, then a lower diagnostic ESR.
+    Exam reports carry no diagnostic ESR and are refused."""
+    for r in (a, b):
+        if "diag_esr" not in r.get("metrics", {}):
+            raise ValueError(f"report {r.get('id')} is not a diagnostic report")
     ra, rb = OUTCOME_RANK.get(a["verdict"]["outcome"], 5), OUTCOME_RANK.get(b["verdict"]["outcome"], 5)
     if ra != rb:
         return ra < rb
-    ea, eb = a["metrics"].get("test_esr", math.inf), b["metrics"].get("test_esr", math.inf)
-    return ea < eb
+    return a["metrics"]["diag_esr"] < b["metrics"]["diag_esr"]
 
 
-def run_adaptive(capture: Capture, backend: RenderBackend, report: dict, model_for, fit_and_validate,
-                 budget_s: float, progress=None, rounds: int = MAX_ROUNDS) -> dict:
-    """Probe rounds after a first report that is not a pass. `model_for`
-    loads a report's model; `fit_and_validate(capture, seconds, start)`
-    continues the best model so far on a capture within a budget. Returns
-    the best report, which lists the rounds."""
+def _entry(k: int, fitted, report: dict, probes: int | None = None) -> dict:
+    e = {"round": k, "capture_id": fitted.capture.record["id"], "model_id": report["model_id"],
+         "outcome": report["verdict"]["outcome"], "diag_esr": report["metrics"]["diag_esr"]}
+    if probes is not None:
+        e["probes"] = probes
+    return e
+
+
+def run_adaptive(first, report: dict, backend: RenderBackend, fit, diagnose, budget_s: float,
+                 progress=None, rounds: int = MAX_ROUNDS) -> tuple:
+    """Probe rounds after a first fit whose diagnostic report is not a pass.
+
+    `first` is the fitted clone (with .capture, .model and .manifest),
+    `report` its diagnostic report. `fit(capture, seconds, start)` continues
+    from model `start` on a capture within a budget and returns a fitted
+    clone; `diagnose(fitted)` returns its diagnostic report. Returns the best
+    fitted clone and the round history, both chosen by diagnostics only."""
     import time
     say = progress or (lambda m: None)
     t0 = time.monotonic()
+    capture = first.capture
     allowance = EXTRA_SHARE * dataset_seconds(capture)
-    best, history = report, [{"round": 0, "capture_id": capture.record["id"], "report_id": report["id"],
-                              "outcome": report["verdict"]["outcome"],
-                              "test_esr": report["metrics"].get("test_esr")}]
-    current, cur_report = capture, report
+    best, best_rep = first, report
+    history = [_entry(0, first, report)]
+    current, cur_report = first, report
     for k in range(1, rounds + 1):
-        if best["verdict"]["outcome"] == "pass" or best.get("model_id") is None:
+        if best_rep["verdict"]["outcome"] == "pass":
             break
-        left = allowance - probe_seconds(current)
+        left = allowance - probe_seconds(current.capture)
         if left < PROBE_S + WARMUP_S:
             say("adaptive: probe allowance used")
             break
+        remaining = budget_s - (time.monotonic() - t0)
+        if remaining <= 0:
+            say("adaptive: compute budget used")
+            break
         per_round = left / (rounds - k + 1)
-        model = model_for(best)
-        worst = worst_dev_segments(current, model)
-        probes = design(cur_report, worst, k, per_round, current.record["profile"].get("headroom_ok", False))
+        worst = worst_dev_segments(current.capture, best.model)
+        probes = design(cur_report, worst, k, per_round,
+                        current.capture.record["profile"].get("headroom_ok", False))
         if not probes:
             say("adaptive: nothing to aim at")
             break
         say(f"adaptive round {k}: {len(probes)} probes, "
             f"{sum(len(s.samples) for s, _ in probes) / 48000:.1f} s")
-        current = add_probes(current, backend, probes, progress)
+        cap = add_probes(current.capture, backend, probes, progress)
         remaining = budget_s - (time.monotonic() - t0)
-        cur_report = fit_and_validate(current, max(60.0, remaining / (rounds - k + 1)), model)
-        history.append({"round": k, "capture_id": current.record["id"], "report_id": cur_report["id"],
-                        "outcome": cur_report["verdict"]["outcome"],
-                        "test_esr": cur_report["metrics"].get("test_esr"), "probes": len(probes)})
-        say(f"adaptive round {k}: {cur_report['verdict']['outcome']}, "
-            f"test ESR {cur_report['metrics'].get('test_esr', float('nan')):.3e}")
-        if better(cur_report, best):
-            best = cur_report
-    best = dict(best)
-    best["metrics"] = {**best["metrics"], "adaptive": history}
-    return best
+        current = fit(cap, max(60.0, remaining / (rounds - k + 1)), best.model)
+        cur_report = diagnose(current)
+        history.append(_entry(k, current, cur_report, len(probes)))
+        say(f"adaptive round {k}: {cur_report['verdict']['outcome']} on diagnostics, "
+            f"diagnostic ESR {cur_report['metrics']['diag_esr']:.3e}")
+        if better(cur_report, best_rep):
+            best, best_rep = current, cur_report
+    return best, history

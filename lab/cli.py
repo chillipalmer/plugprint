@@ -1,4 +1,4 @@
-"""Command line: plugprint measure | fit | validate | run | render | export | report | plugin | pack | unpack."""
+"""Command line: plugprint measure | fit | exam | run | render | export | report | plugin | pack | unpack."""
 from __future__ import annotations
 
 import argparse
@@ -73,6 +73,28 @@ def _backend(args):
     return kind, ref, PluginBackend(target, Path(args.bundle), args.class_index, params=chosen)
 
 
+def _stored_backend(args):
+    """The render backend for a target already measured: a benchmark, or a
+    plugin with the settings stored under its label."""
+    kind, ref = _target(args.target)
+    if kind != "plugin":
+        from .render import open_backend
+        return open_backend(kind, ref)
+    from pathlib import Path
+
+    from .render.base import TargetRef
+    from .render.plugin_backend import PluginBackend
+    if not args.bundle:
+        raise SystemExit("plugin targets need --bundle")
+    path = records.data_root() / "targets" / f"{ref}.json"
+    if not _REF.match(ref) or not path.exists():
+        raise SystemExit(f"no stored settings for '{ref}'")
+    st = json.loads(path.read_text(encoding="utf-8"))
+    params = {int(k): float(v) for k, v in st["params"].items()}
+    target = TargetRef("plugin", ref, str(st.get("version") or "unknown"), "third_party")
+    return PluginBackend(target, Path(args.bundle), int(st["class_index"]), params=params)
+
+
 def render_file(args) -> dict:
     """Render a sound file through a target or a clone, offline, and write the
     result as 32-bit float at the same sample rate and length. Multichannel
@@ -144,14 +166,14 @@ def print_report(rep: dict) -> None:
         print(f"  enhanced clone {e['model_id']}: {e['outcome']}, test ESR {e['test_esr']:.3g}, "
               f"grade {e['grade'] or 'none'} (report {e['report_id']})")
     for r in mt.get("adaptive", []):
-        esr = r.get("test_esr")
-        print(f"  adaptive round {r['round']}: {r['outcome']}, test ESR "
+        esr = r.get("diag_esr")
+        print(f"  adaptive round {r['round']}: {r['outcome']} on diagnostics, diagnostic ESR "
               f"{'n/a' if esr is None else format(esr, '.3g')}"
               + (f", {r['probes']} probes" if r.get("probes") else "") + f" (capture {r['capture_id']})")
     g = mt.get("grade")
     if g:
         lim = ", ".join(f"{k} {val:.0e}" for k, val in g["limits"].items())
-        print(f"\n  grade: {g['name'] or 'none'}  ({lim}"
+        print(f"\n  grade: {g['name'] or 'none'}" + (" (provisional)" if g.get("provisional") else "") + f"  ({lim}"
               + (f"; raised by the repeatability floor: {', '.join(g['capped_by_floor'])}" if g["capped_by_floor"] else "")
               + ")")
     print()
@@ -178,9 +200,15 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--grade", choices=["functional", "close", "transparent", "reference"],
                    help="keep refining past pass until this fidelity grade or the budget")
 
-    p = sub.add_parser("validate", help="validate a model package against its capture")
+    p = sub.add_parser("exam", aliases=["validate"],
+                       help="the final exam: a frozen model package against its capture's sealed test split")
     p.add_argument("capture")
     p.add_argument("model")
+    p.add_argument("--new-test", action="store_true",
+                   help="render a new test generation through the target first (needs the target: "
+                        "--target, and --bundle for a plugin, whose stored settings are reused)")
+    p.add_argument("--target", help="benchmark id such as B06, or plugin:NAME")
+    p.add_argument("--bundle", help="path to the plugin bundle; it is never written to records")
 
     p = sub.add_parser("run", help="measure, fit and validate in one go")
     p.add_argument("target")
@@ -249,11 +277,17 @@ def main(argv: list[str] | None = None) -> int:
                                                  "stalled": fit.stalled,
                                                  "seconds": round(fit.seconds, 1)}})
         print(man["id"])
-    elif args.cmd == "validate":
-        from .capture import load_capture
+    elif args.cmd in ("exam", "validate"):
+        from .capture import load_capture, new_test_split
         from .package import load_package
         from .validate.run import validate
         cap = load_capture(args.capture)
+        if args.new_test:
+            if not args.target:
+                raise SystemExit("--new-test needs --target")
+            cap = new_test_split(cap, _stored_backend(args), progress=say)
+            print(f"new test generation {cap.record['test_generation']}: capture {cap.record['id']}",
+                  file=sys.stderr)
         man, model = load_package(args.model)
         fit = man["config"].get("fit", {})
         rep = validate(cap, man, model, fit_history=fit.get("dev_esr_history", []),

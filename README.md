@@ -27,10 +27,10 @@ Nothing is written inside the repository at runtime.
 ## Usage
 
 ```sh
-plugprint run B06 --preset quick     # measure, fit and validate one benchmark
+plugprint run B06 --preset quick     # measure, fit and examine one benchmark
 plugprint measure B04                # capture only; prints the capture id and profile
 plugprint fit <capture-id>           # fit and package a model
-plugprint validate <capture-id> <model-id>
+plugprint exam <capture-id> <model-id>   # the final exam on the sealed test split
 plugprint report <report-id>
 plugprint export <model-id> <directory>
 plugprint render plugin:<label> in.wav out.wav --bundle <path>   # a file through a target

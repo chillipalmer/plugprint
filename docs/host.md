@@ -74,7 +74,7 @@ A capture is made where the plugin is installed and can be fitted anywhere:
 plugprint pack <capture id> <file or directory>   # on the machine with the plugin
 plugprint unpack <file>                           # on the machine that fits
 plugprint fit <capture id>
-plugprint validate <capture id> <model id>
+plugprint exam <capture id> <model id>
 ```
 
 The archive holds the capture record, its experiment records, every audio and

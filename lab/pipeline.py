@@ -5,7 +5,7 @@ import time
 
 from . import records
 from .capture import Capture, load_capture, run_capture
-from dataclasses import replace
+from dataclasses import dataclass, replace
 
 from . import adaptive as adaptive_mod
 from .dataset import DatasetConfig
@@ -15,6 +15,7 @@ from .measure import MeasureConfig
 from .models.dsp import OVERSAMPLE
 from .package import load_package, save_package
 from .render import open_backend
+from .diagnose import diagnose, ensure_diagnostics
 from .validate.run import profile_verdict, validate
 
 
@@ -31,11 +32,23 @@ def unmodellable_report(capture: Capture, verdict: dict) -> dict:
     return report
 
 
-def fit_and_validate(capture: Capture, budget_s: float = 7200.0, quick: bool = False, progress=None,
-                     resume: bool = True, grade: str | None = None, start=None) -> dict:
-    early = profile_verdict(capture.record["profile"])
-    if early:
-        return unmodellable_report(capture, early)
+@dataclass
+class Fitted:
+    """A fitted clone, saved and frozen: the authentic package and, when
+    the fit used an authentic oversampler, the enhanced one beside it."""
+    capture: Capture
+    manifest: dict
+    model: object
+    enhanced_manifest: dict | None
+    enhanced_model: object | None
+    history: list
+    budget_exhausted: bool
+    stalled: bool
+
+
+def fit_clone(capture: Capture, budget_s: float = 7200.0, quick: bool = False, progress=None,
+              resume: bool = True, grade: str | None = None, start=None) -> Fitted:
+    """Fit and save; nothing here opens the test split."""
     fit = refine(capture, budget_s=budget_s, quick=quick, progress=progress, resume=resume, grade=grade,
                  start=start)
     fit_info = {"dev_esr_history": fit.history, "stop_reason": fit.stop_reason,
@@ -46,21 +59,48 @@ def fit_and_validate(capture: Capture, budget_s: float = 7200.0, quick: bool = F
     enhanced = enhanced_variant(authentic)
     manifest = save_package(authentic, capture=capture.record,
                             config_extra={"fit": fit_info, "aliasing_mode": "authentic"})
-    say = progress or (lambda m: None)
-    second = None
+    man2 = None
     if enhanced is not authentic:
-        say("enhanced clone")
         man2 = save_package(enhanced, capture=capture.record,
                             config_extra={"fit": fit_info, "aliasing_mode": "enhanced",
                                           "authentic_model": manifest["id"]})
-        second = validate(capture, man2, enhanced, fit_history=fit.history, budget_exhausted=fit.budget_exhausted,
-                          stalled=fit.stalled, progress=progress, aliasing_mode="enhanced")
+    return Fitted(capture, manifest, authentic, man2, enhanced if man2 else None, fit.history,
+                  fit.budget_exhausted, fit.stalled)
+
+
+def diagnose_fitted(fitted: Fitted, progress=None) -> dict:
+    return diagnose(fitted.capture, fitted.manifest, fitted.model, fit_history=fitted.history,
+                    budget_exhausted=fitted.budget_exhausted, stalled=fitted.stalled, progress=progress)
+
+
+def examine(fitted: Fitted, progress=None, adaptive: list | None = None) -> dict:
+    """The final exam of a frozen clone (lab.validate.run): the enhanced
+    package first, then the authentic one, whose report is returned."""
+    say = progress or (lambda m: None)
+    second = None
+    if fitted.enhanced_manifest is not None:
+        say("enhanced clone")
+        second = validate(fitted.capture, fitted.enhanced_manifest, fitted.enhanced_model,
+                          fit_history=fitted.history, budget_exhausted=fitted.budget_exhausted,
+                          stalled=fitted.stalled, progress=progress, aliasing_mode="enhanced")
     say("authentic clone")
-    report = validate(capture, manifest, authentic, fit_history=fit.history,
-                      budget_exhausted=fit.budget_exhausted, stalled=fit.stalled, progress=progress,
-                      aliasing_mode="authentic", enhanced=second)
-    checkpoint.clear(f"fit_{capture.record['id']}")
+    report = validate(fitted.capture, fitted.manifest, fitted.model, fit_history=fitted.history,
+                      budget_exhausted=fitted.budget_exhausted, stalled=fitted.stalled, progress=progress,
+                      aliasing_mode="authentic", enhanced=second, adaptive=adaptive)
+    # The fit's checkpoint goes once the clone has been examined, so a run
+    # stopped during the exam resumes without fitting again.
+    checkpoint.clear(f"fit_{fitted.capture.record['id']}")
     return report
+
+
+def fit_and_validate(capture: Capture, budget_s: float = 7200.0, quick: bool = False, progress=None,
+                     resume: bool = True, grade: str | None = None, start=None) -> dict:
+    """Fit, then the final exam."""
+    early = profile_verdict(capture.record["profile"])
+    if early:
+        return unmodellable_report(capture, early)
+    fitted = fit_clone(capture, budget_s, quick, progress, resume, grade, start)
+    return examine(fitted, progress)
 
 
 def enhanced_variant(model):
@@ -97,17 +137,34 @@ def run(kind: str, ref: str, preset: str = "full", budget_s: float = 7200.0, pro
         capture = run_capture(backend, MeasureConfig.preset(preset), dcfg, progress=progress)
         if resume:
             checkpoint.save(key, {"capture_id": capture.record["id"]})
+    early = profile_verdict(capture.record["profile"])
+    if early:
+        checkpoint.clear(key)
+        return unmodellable_report(capture, early)
     share = 1.0 - adaptive_mod.EXTRA_SHARE if adaptive else 1.0
-    report = fit_and_validate(capture, budget_s=share * (budget_s - (time.monotonic() - t0)),
-                              quick=preset == "quick", progress=progress, resume=resume, grade=grade)
-    if adaptive and report["verdict"]["outcome"] != "pass" and report.get("model_id"):
-        def refit(cap, seconds, start):
-            return fit_and_validate(cap, budget_s=seconds, quick=preset == "quick", progress=progress,
-                                    resume=resume, grade=grade, start=start)
-        report = adaptive_mod.run_adaptive(capture, backend, report, lambda r: load_package(r["model_id"])[1],
-                                           refit, budget_s=budget_s - (time.monotonic() - t0), progress=progress)
+    quick = preset == "quick"
+    fitted = fit_clone(capture, budget_s=share * (budget_s - (time.monotonic() - t0)), quick=quick,
+                       progress=progress, resume=resume, grade=grade)
+    history = None
+    if adaptive:
+        # Adaptive experiments run on diagnostics only; the exam comes once,
+        # after they have chosen the clone.
+        cap = ensure_diagnostics(capture, backend, progress)
+        fitted = replace(fitted, capture=cap)
+        first = diagnose_fitted(fitted, progress)
+        history = [adaptive_mod._entry(0, fitted, first)]
+        if first["verdict"]["outcome"] != "pass":
+            def refit(c, seconds, start):
+                return fit_clone(c, budget_s=seconds, quick=quick, progress=progress, resume=resume, grade=grade,
+                                 start=start)
+            fitted, history = adaptive_mod.run_adaptive(
+                fitted, first, backend, refit, lambda f: diagnose_fitted(f, progress),
+                budget_s=budget_s - (time.monotonic() - t0), progress=progress, rounds=adaptive_mod.MAX_ROUNDS)
+    report = examine(fitted, progress, adaptive=history)
+    for cid in {capture.record["id"], *(r["capture_id"] for r in history or [])}:
+        checkpoint.clear(f"fit_{cid}")
     checkpoint.clear(key)
     return report
 
 
-__all__ = ["fit_and_validate", "load_capture", "run", "unmodellable_report"]
+__all__ = ["Fitted", "examine", "fit_and_validate", "fit_clone", "load_capture", "run", "unmodellable_report"]

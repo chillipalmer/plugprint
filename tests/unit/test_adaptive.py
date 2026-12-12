@@ -57,12 +57,6 @@ def test_design_with_nothing_failing_designs_nothing():
     assert adaptive.design(_report([]), [], 1, 30.0, True) == []
 
 
-def test_better_prefers_outcome_then_test_esr():
-    assert adaptive.better(_report([], "pass", 1e-2), _report([], "pass_with_limits", 1e-6))
-    assert adaptive.better(_report([], "fail", 1e-3), _report([], "fail", 1e-2))
-    assert not adaptive.better(_report([], "fail", 1e-2), _report([], "fail", 1e-2))
-
-
 @pytest.mark.slow
 def test_probes_go_to_training_only_and_are_recorded():
     backend = open_backend("benchmark", "B08")

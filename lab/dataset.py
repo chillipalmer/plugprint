@@ -1,7 +1,17 @@
-"""Paired train, dev and test material, and the guarded loader the fit stage uses.
+"""Paired train, dev, diagnostic and test material, and the guarded loader.
 
-Test material comes from different generators and seeds than train and dev,
-and the fit stage cannot open it: DatasetView refuses.
+Four splits, each with one job:
+
+    train   fits weights and coefficients
+    dev     picks model families, rounds and settings
+    diag    steers adaptive experiments and picks between adaptive rounds
+    test    the sealed final exam, opened only by lab.validate for a model
+            that is already saved and frozen
+
+Test and diagnostic material come from different generators than train and
+dev, and from different seeds than each other. A test split can be rendered
+again with new seeds (a new generation) when development resumes after an
+exam. DatasetView refuses any split its purpose does not allow.
 """
 from __future__ import annotations
 
@@ -14,10 +24,15 @@ from .render import RenderBackend, render
 from .signals import generate
 from .signals.generators import Signal
 
-SPLIT_SEED_BASE = {"train": 1_000, "dev": 11_000, "test": 21_000}
+SPLIT_SEED_BASE = {"train": 1_000, "dev": 11_000, "test": 21_000, "diag": 31_000}
+#: seed offset per test generation; generation 0 is the original test split
+TEST_GENERATION_STEP = 100_000
 
 TRAIN_FAMILIES = ["noise_gauss", "level_walk", "music_a", "noise_uniform", "transients", "sweep", "noise_laplace", "tone_walk"]
 TEST_FAMILIES = ["music_b", "noise_band", "transients_fast", "level_walk_fine"]
+#: the diagnostic split uses the held-out generators with its own seeds
+DIAG_FAMILIES = TEST_FAMILIES
+HELD_OUT_SPLITS = ("diag", "test")
 
 
 @dataclass(frozen=True)
@@ -25,6 +40,7 @@ class DatasetConfig:
     train_s: float = 600.0
     dev_s: float = 120.0
     test_s: float = 120.0
+    diag_s: float = 60.0
     segment_s: float = 10.0
     warmup_s: float = 1.0
     sample_rate: int = 48000
@@ -41,7 +57,7 @@ class DatasetConfig:
         if name == "full":
             return cls()
         if name == "quick":
-            return cls(train_s=60.0, dev_s=20.0, test_s=20.0, segment_s=5.0)
+            return cls(train_s=60.0, dev_s=20.0, test_s=20.0, diag_s=10.0, segment_s=5.0)
         raise ValueError(f"unknown preset {name!r}")
 
 
@@ -95,61 +111,92 @@ def _segment_base(family, seconds, seed, split, idx, rng) -> Signal:
     raise ValueError(family)
 
 
-def plan(split: str, cfg: DatasetConfig) -> list[Signal]:
-    families = TEST_FAMILIES if split == "test" else TRAIN_FAMILIES
-    if split != "test" and cfg.exclude_families:
+def plan(split: str, cfg: DatasetConfig, generation: int = 0) -> list[Signal]:
+    """The signals of one split. `generation` renews the test split's seeds."""
+    if generation and split != "test":
+        raise ValueError("only the test split has generations")
+    families = TEST_FAMILIES if split in HELD_OUT_SPLITS else TRAIN_FAMILIES
+    if split not in HELD_OUT_SPLITS and cfg.exclude_families:
         unknown = set(cfg.exclude_families) - set(TRAIN_FAMILIES)
         if unknown:
             raise ValueError(f"unknown training families {sorted(unknown)}")
         families = [f for f in families if f not in cfg.exclude_families]
-    total = {"train": cfg.train_s, "dev": cfg.dev_s, "test": cfg.test_s}[split]
+    total = {"train": cfg.train_s, "dev": cfg.dev_s, "test": cfg.test_s, "diag": cfg.diag_s}[split]
     count = max(1, int(round(total / cfg.segment_s)))
+    base = SPLIT_SEED_BASE[split] + TEST_GENERATION_STEP * generation
     out = []
     for i in range(count):
         fam = families[i % len(families)]
         top = cfg.max_peak_dbfs if i % (2 * len(families)) >= len(families) else 0.0
-        out.append(_segment(fam, cfg.segment_s, SPLIT_SEED_BASE[split] + i, split, i, top))
+        out.append(_segment(fam, cfg.segment_s, base + i, split, i, top))
     return out
+
+
+def render_split(backend: RenderBackend, cfg: DatasetConfig, latency: int, split: str, generation: int = 0,
+                 progress=None) -> tuple[list[dict], list[dict]]:
+    """Render one split: (items for the capture, signal records)."""
+    say = progress or (lambda msg: None)
+    fs = cfg.sample_rate
+    nw = int(cfg.warmup_s * fs)
+    items, sigs = [], []
+    for sig in plan(split, cfg, generation):
+        say(f"dataset {split} {sig.id}")
+        warm = generate(f"{sig.id}_warm", "pink_noise", {"seconds": cfg.warmup_s, "peak_dbfs": -18.0},
+                        seed=SPLIT_SEED_BASE[split] + 500, split=split).samples
+        x = np.concatenate([warm, sig.samples]).astype(np.float32)
+        y = render(backend, x, sample_rate=fs, block_size=cfg.block_size, tail=latency).output
+        y = y[latency:]  # latency-compensated: y[n] answers x[n]
+        in_sha = records.put_audio(x, fs)
+        out_sha = records.put_audio(y, fs)
+        items.append({"signal_id": sig.id, "input": f"blobs/{in_sha[:2]}/{in_sha}.wav",
+                      "output": f"blobs/{out_sha[:2]}/{out_sha}.wav", "seconds": len(x) / fs, "warmup": nw})
+        sigs.append(sig.record(in_sha, out_sha))
+    return items, sigs
 
 
 def render_dataset(backend: RenderBackend, cfg: DatasetConfig, latency: int, progress=None) -> dict:
     """Render every split. Each segment is preceded by warm-up material from a
     fresh instance; the stored pair includes the warm-up so stateful models can
     replay it, and `warmup` says how many samples to skip when scoring."""
-    say = progress or (lambda msg: None)
-    fs = cfg.sample_rate
-    nw = int(cfg.warmup_s * fs)
     out: dict = {"splits": {}, "experiments": []}
-    for split in ("train", "dev", "test"):
-        items = []
-        sigs = []
-        for sig in plan(split, cfg):
-            say(f"dataset {split} {sig.id}")
-            warm = generate(f"{sig.id}_warm", "pink_noise", {"seconds": cfg.warmup_s, "peak_dbfs": -18.0},
-                            seed=SPLIT_SEED_BASE[split] + 500, split=split).samples
-            x = np.concatenate([warm, sig.samples]).astype(np.float32)
-            y = render(backend, x, sample_rate=fs, block_size=cfg.block_size, tail=latency).output
-            y = y[latency:]  # latency-compensated: y[n] answers x[n]
-            in_sha = records.put_audio(x, fs)
-            out_sha = records.put_audio(y, fs)
-            items.append({"signal_id": sig.id, "input": f"blobs/{in_sha[:2]}/{in_sha}.wav",
-                          "output": f"blobs/{out_sha[:2]}/{out_sha}.wav", "seconds": len(x) / fs, "warmup": nw})
-            sigs.append(sig.record(in_sha, out_sha))
+    for split in ("train", "dev", "diag", "test"):
+        items, sigs = render_split(backend, cfg, latency, split, progress=progress)
         out["splits"][split] = items
         out["experiments"].append({"split": split, "signals": sigs})
     return out
+
+
+def exam_fingerprint(splits: dict) -> str:
+    """Identifies a test split by its rendered audio, so two exams can tell
+    whether they used the same test material."""
+    import hashlib
+    h = hashlib.sha256()
+    for item in splits.get("test", []):
+        h.update(item["input"].encode())
+        h.update(item["output"].encode())
+    return h.hexdigest()[:16]
 
 
 class SplitLocked(PermissionError):
     pass
 
 
+#: which splits each purpose may open
+ALLOWED = {
+    "fit": ("train", "dev"),                 # fitting and model choice
+    "diagnose": ("train", "dev", "diag"),    # adaptive experiments
+    "exam": ("train", "dev", "diag", "test"),  # the final exam (lab.validate)
+}
+
+
 class DatasetView:
-    """Loads dataset pairs. A view opened for fitting cannot read the test split."""
+    """Loads dataset pairs, refusing any split the purpose does not allow:
+    only an exam can open the test split, and fitting cannot open the
+    diagnostic split either."""
 
     def __init__(self, splits: dict, purpose: str):
-        if purpose not in ("fit", "validate"):
-            raise ValueError("purpose must be 'fit' or 'validate'")
+        if purpose not in ALLOWED:
+            raise ValueError(f"purpose must be one of {', '.join(ALLOWED)}")
         self._splits = splits
         self.purpose = purpose
 
@@ -158,8 +205,8 @@ class DatasetView:
         return [i for i, item in enumerate(self._splits.get(split, [])) if item["signal_id"].startswith("probe")]
 
     def pairs(self, split: str) -> list[tuple[np.ndarray, np.ndarray, int]]:
-        if split == "test" and self.purpose != "validate":
-            raise SplitLocked("the fit stage cannot open the test split")
+        if split not in ALLOWED[self.purpose]:
+            raise SplitLocked(f"a {self.purpose} view cannot open the {split} split")
         out = []
         for item in self._splits[split]:
             x, _ = records.get_audio(item["input"].rsplit("/", 1)[1][:-4])

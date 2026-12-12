@@ -230,6 +230,7 @@
             "enum": [
               "train",
               "dev",
+              "diag",
               "test",
               "measure"
             ]

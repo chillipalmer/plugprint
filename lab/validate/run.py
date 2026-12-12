@@ -1,5 +1,13 @@
-"""Validation run: clone measurement, test-split ESR, stability, reload and
-reproducibility checks, then the verdict and the report record."""
+"""The final exam: clone measurement, test-split ESR, stability, reload and
+reproducibility checks, then the verdict and the report record.
+
+This is the only place that opens the test split. It examines a saved,
+frozen model package: the model is loaded from the package, so what is
+graded is exactly what was saved. Each report records the test split's
+fingerprint; when that test split has already examined another model, the
+grade is marked provisional, because development that continued after an
+exam may have been steered by it. Render a new test generation
+(lab.capture.new_test_split) for an independent exam."""
 from __future__ import annotations
 
 import math
@@ -10,7 +18,7 @@ import numpy as np
 from .. import records
 from ..analysis.core import esr
 from ..capture import Capture
-from ..dataset import DatasetView
+from ..dataset import DatasetView, exam_fingerprint
 from ..measure import measure
 from ..models.base import Model
 from ..package import load_package
@@ -18,6 +26,7 @@ from .backend import ModelBackend
 from .compare import compare
 from .grades import grade
 from .thresholds import CLONE, VERDICT
+from .verdict import decide, split_esr
 
 
 def profile_verdict(profile: dict) -> dict | None:
@@ -78,38 +87,24 @@ def stability(model: Model, fs: int, headroom_ok: bool, seconds: float = 60.0) -
 
 def test_split_esr(model: Model, view: DatasetView, latency_offset: int,
                   levels: list | None = None) -> tuple[float, list]:
-    """Pooled and per-segment ESR. Pass `levels` to collect each segment's
-    target RMS level in dBFS, so quiet segments can be reported apart: the
-    pooled ESR is dominated by the loud ones."""
-    num = den = 0.0
-    per_segment = []
-    for x, y, warm in view.pairs("test"):
-        p = model.process(x)
-        if latency_offset:
-            p = p[latency_offset:]
-            y = y[:len(p)]
-        a, b = y[warm:], p[warm:len(y)]
-        e = float(np.sum((a - b) ** 2))
-        d = float(np.sum(a ** 2))
-        num, den = num + e, den + d
-        per_segment.append(e / d if d else math.inf)
-        if levels is not None:
-            levels.append(10 * math.log10(max(d / max(len(a), 1), 1e-30)))
-    return (num / den if den else math.inf), per_segment
+    """Pooled and per-segment ESR on the test split (see split_esr)."""
+    return split_esr(model, view, "test", latency_offset, levels)
 
 
 def validate(capture: Capture, manifest: dict, model: Model, *, fit_history: list[float],
              budget_exhausted: bool, stalled: bool = False, progress=None, aliasing_mode: str = "authentic",
-             enhanced: dict | None = None) -> dict:
+             enhanced: dict | None = None, adaptive: list | None = None) -> dict:
     """Validate one package. `aliasing_mode` picks the aliasing row: an
     authentic clone must match the target's alias products, an enhanced one
     may only stay below them. `enhanced` is the report of the enhanced
     package made from the same fit, summarised in this one."""
     say = progress or (lambda m: None)
+    # The exam scores the frozen package, never an in-memory model.
+    model = load_package(manifest["id"], sample_rate=model.sample_rate)[1]
     prof = capture.record["profile"]
     family = "linear" if prof["linear"] else "nonlinear"
     target = capture.measurement
-    view = DatasetView(capture.record["splits"], "validate")
+    view = DatasetView(capture.record["splits"], "exam")
     rows = []
 
     say("test split")
@@ -167,10 +162,17 @@ def validate(capture: Capture, manifest: dict, model: Model, *, fit_history: lis
                  "passed": delta <= CLONE["reproducibility_db"], "core": True, "applicable": True})
 
     verdict = decide(rows, fit_history, budget_exhausted, stalled, list(zip(per_segment, levels)))
+    exam = exam_record(capture, manifest)
+    if exam["reused"]:
+        verdict = {**verdict, "limitations": verdict.get("limitations", []) + [
+            f"the test split already examined {len(exam['earlier_models'])} other model(s); the grade is "
+            "provisional until a new test generation is rendered"]}
     graded = grade(test_esr, floor)
     if verdict["outcome"] not in ("pass", "pass_with_limits"):
         # A grade describes a working clone; without one the ESR alone says little.
         graded = {**graded, "name": None, "note": f"no grade: verdict is {verdict['outcome']}"}
+    if exam["reused"]:
+        graded = {**graded, "provisional": True}
     report = {
         "schema": "plugprint.report/1", "id": records.new_id("rep"), "created_utc": records.utc_now(),
         "code_version": records.code_version(), "target": capture.record["target"],
@@ -178,7 +180,7 @@ def validate(capture: Capture, manifest: dict, model: Model, *, fit_history: lis
         "floor_db": -400.0 if math.isinf(floor) else round(floor, 3),
         "metrics": {"test_esr": test_esr, "test_esr_per_segment": per_segment,
                     "test_segment_rms_dbfs": [round(v, 2) for v in levels],
-                    "quiet_segments": quiet, "grade": graded, "dev_esr_history": fit_history,
+                    "quiet_segments": quiet, "grade": graded, "exam": exam, "dev_esr_history": fit_history,
                     "aliasing_mode": aliasing_mode,
                     "oversampler": {"factor": int(getattr(model, "oversampling", 1)),
                                     "filter": getattr(model, "os_filter", None)},
@@ -186,6 +188,7 @@ def validate(capture: Capture, manifest: dict, model: Model, *, fit_history: lis
                                      "outcome": enhanced["verdict"]["outcome"],
                                      "test_esr": enhanced["metrics"]["test_esr"],
                                      "grade": enhanced["metrics"]["grade"]["name"]}} if enhanced else {}),
+                    **({"adaptive": adaptive} if adaptive else {}),
                     "family": manifest["family"], "profile": {k: v for k, v in prof.items() if k != "evidence"}},
         "checks": [_clean(r) for r in rows],
         "verdict": verdict,
@@ -194,6 +197,36 @@ def validate(capture: Capture, manifest: dict, model: Model, *, fit_history: lis
     }
     records.write_record(report)
     return report
+
+
+def exam_record(capture: Capture, manifest: dict) -> dict:
+    """Which test split this exam uses, and which other models it has
+    already examined. The authentic and enhanced packages of one fit count
+    as one model."""
+    fp = exam_fingerprint(capture.record["splits"])
+    this = {manifest["id"], manifest.get("config", {}).get("authentic_model")} - {None}
+    earlier = []
+    for rep in records.iter_records("reports"):
+        ex = rep.get("metrics", {}).get("exam") or {}
+        mid = rep.get("model_id")
+        if ex.get("test_fingerprint") != fp or mid is None or mid in this:
+            continue
+        twin = _manifest_config(mid).get("authentic_model")
+        if twin in this:
+            continue
+        if mid not in earlier:
+            earlier.append(mid)
+    return {"test_fingerprint": fp, "test_generation": int(capture.record.get("test_generation", 0)),
+            "earlier_models": earlier, "reused": bool(earlier)}
+
+
+def _manifest_config(model_id: str) -> dict:
+    import json
+    try:
+        man = json.loads((records.data_root() / "models" / model_id / "model.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return man.get("config", {}) or {}
 
 
 def quiet_segments(per_segment: list[float], levels: list[float], below_db: float = 12.0) -> dict:
@@ -206,65 +239,6 @@ def quiet_segments(per_segment: list[float], levels: list[float], below_db: floa
     worst = max(quiet) if quiet else None
     return {"count": len(quiet), "below_loudest_db": below_db,
             "worst_esr": None if worst is None or not math.isfinite(worst) else float(worst)}
-
-
-def decide(rows: list[dict], history: list[float], budget_exhausted: bool, stalled: bool = False,
-           segments: list[tuple[float, float]] | None = None) -> dict:
-    """The verdict from the check rows and how fitting ended.
-
-    pass / pass_with_limits: every core row passes (secondary misses listed).
-    partially_modelled: only the test ESR fails among the core rows, and some
-        test segments meet the ESR limit while others do not.
-    budget_exhausted: a core row fails and the compute budget ran out.
-    inconclusive: a core row fails and every model family tried stopped
-        improving; better families may exist, so nothing is ruled out.
-    fail: a core row fails while fitting was still improving or had budget.
-    (unmodellable is reserved for profile verdicts: see profile_verdict.)
-    `segments` is (ESR, RMS level dBFS) per test segment.
-    """
-    applicable = [r for r in rows if r["applicable"]]
-    core_fail = [r for r in applicable if r["core"] and not r["passed"]]
-    secondary_fail = [r for r in applicable if not r["core"] and not r["passed"]]
-    limitations = [r["note"] for r in applicable if "limitation" in r.get("note", "")]
-    base = {"failing_property": None, "suggested_mode": None}
-    if not core_fail and not secondary_fail:
-        return {"outcome": "pass", "reasons": ["every applicable threshold met"], "limitations": limitations, **base}
-    if not core_fail:
-        reasons = [f"{r['name']} {r['value']} exceeds {r['limit']}"
-                   + (f" ({r['failing']})" if r.get("failing") else "") for r in secondary_fail]
-        return {"outcome": "pass_with_limits", "reasons": reasons, "limitations": limitations + reasons, **base}
-    reasons = [f"{r['name']} {r['value']} misses {r['limit']}" for r in core_fail]
-    how = ("the compute budget ran out" if budget_exhausted else
-           "every model family tried stopped improving" if stalled else
-           "dev ESR is still improving by more than 10% per round" if _still_improving(history) else
-           "compute budget not yet used")
-    esr_row = next((r for r in core_fail if r["name"] == "esr_test"), None)
-    if esr_row is not None and len(core_fail) == 1 and segments:
-        good = [lv for e, lv in segments if e <= esr_row["limit"]]
-        bad = [lv for e, lv in segments if e > esr_row["limit"]]
-        if good and bad:
-            part = (f"{len(good)} of {len(segments)} test segments meet the ESR limit "
-                    f"(levels {min(good):.0f} to {max(good):.0f} dBFS); the others are at "
-                    f"{min(bad):.0f} to {max(bad):.0f} dBFS")
-            return {"outcome": "partially_modelled", "reasons": reasons + [part, how],
-                    "limitations": limitations + [part], **base}
-    if budget_exhausted:
-        return {"outcome": "budget_exhausted", "reasons": reasons + [how], "limitations": limitations,
-                "evidence": {"dev_esr_history": history}, "failing_property": None,
-                "suggested_mode": "a larger compute budget"}
-    if stalled:
-        return {"outcome": "inconclusive", "reasons": reasons + [how], "limitations": limitations,
-                "evidence": {"dev_esr_history": history}, "failing_property": None,
-                "suggested_mode": "a richer model family or targeted experiments"}
-    return {"outcome": "fail", "reasons": reasons + [how], "limitations": limitations, **base}
-
-
-def _still_improving(history: list[float]) -> bool:
-    if len(history) < 2:
-        return True
-    last = history[-1]
-    prev = history[-2]
-    return prev > 0 and (prev - last) / prev > VERDICT["stall_improvement"]
 
 
 def _clean(row: dict) -> dict:

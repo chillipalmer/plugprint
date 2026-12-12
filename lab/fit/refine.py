@@ -17,7 +17,7 @@ from . import checkpoint
 from . import aliasing
 from . import recurrent as rec
 from .data import aligned_pairs, dev_esr
-from .post import deconvolve_pairs, fixed_filter
+from .post import fixed_filter, prepare_pairs, split
 from .linear import fit_fir, taps_for
 from .dynamic import DynConfig, fit_dynamic
 from .lookahead import LookaheadConfig, fit_lookahead
@@ -244,8 +244,10 @@ def refine(capture: Capture, budget_s: float = 7200.0, quick: bool = False, prog
     # A fixed output filter for level-dependent rounds when the target
     # colours even quiet signal (lab.fit.post).
     post = fixed_filter(capture.measurement) if any(f == "dynamic_curve" for f, _ in rounds) else None
+    pre = None
     if post is not None:
-        say(f"fixed output filter from the quiet response ({len(post)} taps)")
+        pre, post = split(post, fs)
+        say(f"fixed input and output filters from the quiet response ({len(post)} taps each)")
     post_pairs: dict = {}
     t0 = time.monotonic()
     best = None
@@ -328,12 +330,12 @@ def refine(capture: Capture, budget_s: float = 7200.0, quick: bool = False, prog
                     post_pairs[family] = {}
                 key_ = id(train)
                 if key_ not in post_pairs[family]:
-                    post_pairs[family][key_] = deconvolve_pairs(train, post)
+                    post_pairs[family][key_] = prepare_pairs(train, pre, post)
                 train = post_pairs[family][key_]
             model = fit_dynamic(train, fs, replace(cfg, time_limit_s=max(1.0, left * 0.8)), progress=say,
                                 start=prev)
             if post is not None:
-                model = model.with_post(post)
+                model = model.with_filters(pre, post)
         else:
             model = fit_wh(train, fs, replace(cfg, time_limit_s=max(1.0, left * 0.8)), progress=say,
                            linear_ir=quiet_ir(capture.measurement), start=start)

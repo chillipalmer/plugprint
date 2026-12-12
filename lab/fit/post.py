@@ -4,16 +4,18 @@ Many compressors colour the sound even when they are not compressing: a
 gentle roll-off and phase shift at the band edges from their input and
 output stages. The level-dependent family has no filter stage, so that
 colouring otherwise ends up as error everywhere. The filter is read from
-the quietest measurement sweep, where the target is linear, and the model
-fits the target with the filter divided out; playback applies it after the
-model.
+the quietest measurement sweep, where the target is linear, and split in
+two: the bass part goes before the model (input coupling, which the
+detector hears) and the rest after it (the output stage). The model fits
+the filtered input to the target with the output part divided out.
 """
 from __future__ import annotations
 
 import numpy as np
 
-#: taps kept from the quiet response (long enough for a few-Hz high-pass)
-TAPS = 4096
+#: taps kept from the quiet response (long enough for a few-Hz high-pass
+#: to settle: 4096 left 0.7% error at 20 Hz for an 8 Hz high-pass)
+TAPS = 16384
 #: the response must differ from a scaled impulse by more than this
 #: (energy ratio) for the filter to be used
 MIN_COLOUR = 1e-5
@@ -50,6 +52,44 @@ def fixed_filter(measurement, taps: int = TAPS) -> np.ndarray | None:
     return post
 
 
+#: colour below this goes before the compressor (input coupling), above it after (output stage)
+SPLIT_HZ = 1000.0
+
+
+def _fir(H, taps):
+    h = np.fft.irfft(H)[:taps].copy()
+    fade = taps // 16
+    h[-fade:] *= 0.5 * (1.0 + np.cos(np.linspace(0.0, np.pi, fade)))
+    return h
+
+
+def _min_phase(logmag: np.ndarray) -> np.ndarray:
+    """The minimum-phase spectrum with this log magnitude (folded cepstrum)."""
+    c = np.fft.irfft(logmag)
+    n = len(c)
+    fold = np.zeros(n)
+    fold[0] = c[0]
+    fold[1:n // 2] = 2.0 * c[1:n // 2]
+    fold[n // 2] = c[n // 2]
+    return np.exp(np.fft.rfft(fold))
+
+
+def split(post: np.ndarray, fs: int, split_hz: float = SPLIT_HZ) -> tuple[np.ndarray, np.ndarray]:
+    """Split a colouring filter into a bass part (placed before the model,
+    where an input coupling stage sits) and the rest (after it, where an
+    output stage sits). The treble part is minimum phase with the filter's
+    log magnitude faded out below the crossover; the bass part is the
+    filter divided by it, so it keeps the filter's own phase and any zero
+    at DC, and the parts multiply back to the filter."""
+    n = 1 << 17
+    H = np.fft.rfft(post, n)
+    f = np.fft.rfftfreq(n, 1.0 / fs)
+    w = 1.0 / (1.0 + (f / split_hz) ** 4)
+    mag = np.maximum(np.abs(H), 1e-4 * np.abs(H).max())
+    hi = _min_phase((1.0 - w) * np.log(mag))
+    return _fir(H / hi, len(post)), _fir(hi, len(post))
+
+
 def deconvolve(y: np.ndarray, post: np.ndarray, eps: float = EPS) -> np.ndarray:
     """y with the filter divided out (regularised where it has little gain)."""
     n = 1 << int(np.ceil(np.log2(len(y) + 2 * len(post))))
@@ -59,6 +99,10 @@ def deconvolve(y: np.ndarray, post: np.ndarray, eps: float = EPS) -> np.ndarray:
     return np.fft.irfft(Y * np.conj(H) / (p + eps * p.max()), n)[:len(y)]
 
 
-def deconvolve_pairs(pairs, post):
+def prepare_pairs(pairs, pre, post):
+    """Training pairs as the level-dependent core sees them: the input
+    through the bass part, the target with the output part divided out."""
+    from scipy.signal import oaconvolve
     from .data import Pairs
-    return Pairs([(x, deconvolve(y, post), w) for x, y, w in pairs], probes=getattr(pairs, "probes", []))
+    return Pairs([(oaconvolve(x, pre)[:len(x)], deconvolve(y, post), w) for x, y, w in pairs],
+                 probes=getattr(pairs, "probes", []))

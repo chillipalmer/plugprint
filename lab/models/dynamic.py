@@ -92,15 +92,26 @@ def surface(u, lvl, coef, r, lo, hi, level_unit=None):
     return u * np.asarray((bx @ coef[:kx]) * be.toarray()).sum(axis=1) + be @ coef[kx]
 
 
+def fir_block(h: np.ndarray, x: np.ndarray, hist: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Stream x through the FIR h (FFT convolution, for long filters); hist
+    holds the last len(h) - 1 inputs and is returned updated."""
+    from scipy.signal import oaconvolve
+    buf = np.concatenate([hist, x])
+    k = len(hist)
+    y = oaconvolve(buf, h)[k:k + len(x)]
+    return y, buf[len(buf) - k:] if k else hist
+
+
 class DynamicCurveModel(Model):
     family = "dynamic_curve"
 
     def __init__(self, sample_rate: int, *, power: int, attack_s: float, release_s: float, delay: int,
                  r: float, level_lo: float, level_hi: float, coef: np.ndarray, oversampling: int,
                  level_unit: np.ndarray | None = None, os_filter: dict | None = None,
-                 post: np.ndarray | None = None):
+                 post: np.ndarray | None = None, pre: np.ndarray | None = None):
         super().__init__(sample_rate)
-        #: fixed output filter (lab.fit.post), applied after the surface
+        #: fixed input and output filters (lab.fit.post) around the detector and surface
+        self.pre = None if pre is None else np.asarray(pre, np.float64)
         self.post = None if post is None else np.asarray(post, np.float64)
         self.power = int(power)
         self.attack_s, self.release_s = float(attack_s), float(release_s)
@@ -121,6 +132,7 @@ class DynamicCurveModel(Model):
 
     def reset(self):
         self._post_zi = None if self.post is None else np.zeros(len(self.post) - 1)
+        self._pre_zi = None if self.pre is None else np.zeros(len(self.pre) - 1)
         self._env = 0.0
         self._lvl_hist = np.full(self.delay, LEVEL_FLOOR_DB)
         self._held = None
@@ -142,6 +154,8 @@ class DynamicCurveModel(Model):
         x = np.asarray(x, np.float64)
         if len(x) == 0:
             return x
+        if self.pre is not None:
+            x, self._pre_zi = fir_block(self.pre, x, self._pre_zi)
         lvl = self.levels(x)
         if not self.spec:
             y = surface(x, lvl, self.coef, self.r, self.level_lo, self.level_hi, self.level_unit)
@@ -150,14 +164,14 @@ class DynamicCurveModel(Model):
             y = self._os(x)
         if self.post is None:
             return y
-        from scipy.signal import lfilter
-        y, self._post_zi = lfilter(self.post, [1.0], y, zi=self._post_zi)
+        y, self._post_zi = fir_block(self.post, y, self._post_zi)
         return y
 
-    def with_post(self, post: np.ndarray | None) -> "DynamicCurveModel":
-        """The same model with another fixed output filter (or none)."""
+    def with_filters(self, pre: np.ndarray | None, post: np.ndarray | None) -> "DynamicCurveModel":
+        """The same model with other fixed input and output filters (or none)."""
         new = self.variant(self.oversampling, self.os_filter)
         new.delay = self.delay
+        new.pre = None if pre is None else np.asarray(pre, np.float64)
         new.post = None if post is None else np.asarray(post, np.float64)
         new.reset()
         return new
@@ -169,6 +183,7 @@ class DynamicCurveModel(Model):
                 "input_coefs": kx, "level_coefs": ke, "oversampling": self.oversampling,
                 "adapted_level_knots": self.level_unit is not None,
                 "post_taps": 0 if self.post is None else len(self.post),
+                "pre_taps": 0 if self.pre is None else len(self.pre),
                 **({"os_filter": self.os_filter} if self.os_filter else {})}
 
     def variant(self, oversampling: int, os_filter: dict | None) -> "DynamicCurveModel":
@@ -180,7 +195,8 @@ class DynamicCurveModel(Model):
         return DynamicCurveModel(self.sample_rate, power=self.power, attack_s=self.attack_s,
                                  release_s=self.release_s, delay=delay, r=self.r, level_lo=self.level_lo,
                                  level_hi=self.level_hi, coef=self.coef, oversampling=oversampling,
-                                 level_unit=self.level_unit, os_filter=os_filter, post=self.post)
+                                 level_unit=self.level_unit, os_filter=os_filter, post=self.post,
+                                 pre=self.pre)
 
     def tensors(self):
         out = {"coef": self.coef}
@@ -188,6 +204,8 @@ class DynamicCurveModel(Model):
             out["level_knots"] = self.level_unit
         if self.post is not None:
             out["post"] = self.post
+        if self.pre is not None:
+            out["pre"] = self.pre
         return out
 
     @classmethod
@@ -203,4 +221,5 @@ class DynamicCurveModel(Model):
                    oversampling=config["oversampling"],
                    level_unit=tensors["level_knots"] if config.get("adapted_level_knots") else None,
                    os_filter=config.get("os_filter"),
-                   post=tensors["post"] if config.get("post_taps") else None)
+                   post=tensors["post"] if config.get("post_taps") else None,
+                   pre=tensors["pre"] if config.get("pre_taps") else None)

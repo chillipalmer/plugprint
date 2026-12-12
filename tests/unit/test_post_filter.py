@@ -100,3 +100,18 @@ def test_model_input_filter_across_blocks_and_round_trips():
     manifest = save_package(m, capture=cap)
     _, back = load_package(manifest["id"])
     assert np.allclose(back.process(x), whole)
+
+
+def test_split_keeps_broadband_gain_in_the_output_part():
+    from scipy.signal import butter, freqz
+    fs = 48000
+    imp = np.zeros(P.TAPS)
+    imp[0] = 2.4                                # make-up gain
+    bh, ah = butter(1, 8.0, "high", fs=fs)
+    h = lfilter(bh, ah, imp)
+    lo, hi = P.split(h, fs)
+    f = np.array([100.0, 1000.0, 10000.0])
+    L = freqz(lo, worN=f, fs=fs)[1]
+    Hh = freqz(hi, worN=f, fs=fs)[1]
+    assert np.allclose(np.abs(L), 1.0, atol=1e-2)       # no false bass shelf before the detector
+    assert np.allclose(np.abs(Hh), 2.4, atol=1e-2)

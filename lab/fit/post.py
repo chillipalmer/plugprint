@@ -85,8 +85,12 @@ def split(post: np.ndarray, fs: int, split_hz: float = SPLIT_HZ) -> tuple[np.nda
     H = np.fft.rfft(post, n)
     f = np.fft.rfftfreq(n, 1.0 / fs)
     w = 1.0 / (1.0 + (f / split_hz) ** 4)
-    mag = np.maximum(np.abs(H), 1e-4 * np.abs(H).max())
-    hi = _min_phase((1.0 - w) * np.log(mag))
+    # Broadband gain (make-up gain) belongs to the output part: fade the
+    # colour relative to the level at the crossover, or the input part
+    # would carry the gain below the crossover as a false bass shelf.
+    g = float(np.abs(H[np.argmin(np.abs(f - split_hz))]))
+    mag = np.maximum(np.abs(H), 1e-4 * np.abs(H).max()) / g
+    hi = g * _min_phase((1.0 - w) * np.log(mag))
     return _fir(H / hi, len(post)), _fir(hi, len(post))
 
 

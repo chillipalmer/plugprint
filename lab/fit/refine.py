@@ -17,6 +17,7 @@ from . import checkpoint
 from . import aliasing
 from . import recurrent as rec
 from .data import aligned_pairs, dev_esr
+from .post import deconvolve_pairs, fixed_filter
 from .linear import fit_fir, taps_for
 from .dynamic import DynConfig, fit_dynamic
 from .lookahead import LookaheadConfig, fit_lookahead
@@ -240,6 +241,12 @@ def refine(capture: Capture, budget_s: float = 7200.0, quick: bool = False, prog
             pairs[latency] = (aligned_pairs(view, "train", latency), aligned_pairs(view, "dev", latency))
         return pairs[latency]
 
+    # A fixed output filter for level-dependent rounds when the target
+    # colours even quiet signal (lab.fit.post).
+    post = fixed_filter(capture.measurement) if any(f == "dynamic_curve" for f, _ in rounds) else None
+    if post is not None:
+        say(f"fixed output filter from the quiet response ({len(post)} taps)")
+    post_pairs: dict = {}
     t0 = time.monotonic()
     best = None
     history: list[float] = []
@@ -316,8 +323,17 @@ def refine(capture: Capture, budget_s: float = 7200.0, quick: bool = False, prog
             if prev is not None and prev.os_filter is not None and start is None:
                 # An authentic variant: start from the parts as fitted.
                 prev = getattr(prev, "clean", None) or prev.variant(cfg.oversampling, None)
+            if post is not None:
+                if family not in post_pairs:
+                    post_pairs[family] = {}
+                key_ = id(train)
+                if key_ not in post_pairs[family]:
+                    post_pairs[family][key_] = deconvolve_pairs(train, post)
+                train = post_pairs[family][key_]
             model = fit_dynamic(train, fs, replace(cfg, time_limit_s=max(1.0, left * 0.8)), progress=say,
                                 start=prev)
+            if post is not None:
+                model = model.with_post(post)
         else:
             model = fit_wh(train, fs, replace(cfg, time_limit_s=max(1.0, left * 0.8)), progress=say,
                            linear_ir=quiet_ir(capture.measurement), start=start)

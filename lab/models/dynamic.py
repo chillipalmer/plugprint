@@ -97,8 +97,11 @@ class DynamicCurveModel(Model):
 
     def __init__(self, sample_rate: int, *, power: int, attack_s: float, release_s: float, delay: int,
                  r: float, level_lo: float, level_hi: float, coef: np.ndarray, oversampling: int,
-                 level_unit: np.ndarray | None = None, os_filter: dict | None = None):
+                 level_unit: np.ndarray | None = None, os_filter: dict | None = None,
+                 post: np.ndarray | None = None):
         super().__init__(sample_rate)
+        #: fixed output filter (lab.fit.post), applied after the surface
+        self.post = None if post is None else np.asarray(post, np.float64)
         self.power = int(power)
         self.attack_s, self.release_s = float(attack_s), float(release_s)
         self.att = smoothing(self.attack_s, sample_rate)
@@ -117,6 +120,7 @@ class DynamicCurveModel(Model):
         self.reset()
 
     def reset(self):
+        self._post_zi = None if self.post is None else np.zeros(len(self.post) - 1)
         self._env = 0.0
         self._lvl_hist = np.full(self.delay, LEVEL_FLOOR_DB)
         self._held = None
@@ -140,9 +144,23 @@ class DynamicCurveModel(Model):
             return x
         lvl = self.levels(x)
         if not self.spec:
-            return surface(x, lvl, self.coef, self.r, self.level_lo, self.level_hi, self.level_unit)
-        self._held = np.repeat(lvl, self.oversampling)
-        return self._os(x)
+            y = surface(x, lvl, self.coef, self.r, self.level_lo, self.level_hi, self.level_unit)
+        else:
+            self._held = np.repeat(lvl, self.oversampling)
+            y = self._os(x)
+        if self.post is None:
+            return y
+        from scipy.signal import lfilter
+        y, self._post_zi = lfilter(self.post, [1.0], y, zi=self._post_zi)
+        return y
+
+    def with_post(self, post: np.ndarray | None) -> "DynamicCurveModel":
+        """The same model with another fixed output filter (or none)."""
+        new = self.variant(self.oversampling, self.os_filter)
+        new.delay = self.delay
+        new.post = None if post is None else np.asarray(post, np.float64)
+        new.reset()
+        return new
 
     def config(self):
         kx, ke = self.coef.shape[0] - 1, self.coef.shape[1]
@@ -150,6 +168,7 @@ class DynamicCurveModel(Model):
                 "delay": self.delay, "r": self.r, "level_lo": self.level_lo, "level_hi": self.level_hi,
                 "input_coefs": kx, "level_coefs": ke, "oversampling": self.oversampling,
                 "adapted_level_knots": self.level_unit is not None,
+                "post_taps": 0 if self.post is None else len(self.post),
                 **({"os_filter": self.os_filter} if self.os_filter else {})}
 
     def variant(self, oversampling: int, os_filter: dict | None) -> "DynamicCurveModel":
@@ -161,12 +180,14 @@ class DynamicCurveModel(Model):
         return DynamicCurveModel(self.sample_rate, power=self.power, attack_s=self.attack_s,
                                  release_s=self.release_s, delay=delay, r=self.r, level_lo=self.level_lo,
                                  level_hi=self.level_hi, coef=self.coef, oversampling=oversampling,
-                                 level_unit=self.level_unit, os_filter=os_filter)
+                                 level_unit=self.level_unit, os_filter=os_filter, post=self.post)
 
     def tensors(self):
         out = {"coef": self.coef}
         if self.level_unit is not None:
             out["level_knots"] = self.level_unit
+        if self.post is not None:
+            out["post"] = self.post
         return out
 
     @classmethod
@@ -181,4 +202,5 @@ class DynamicCurveModel(Model):
                    level_lo=config["level_lo"], level_hi=config["level_hi"], coef=coef,
                    oversampling=config["oversampling"],
                    level_unit=tensors["level_knots"] if config.get("adapted_level_knots") else None,
-                   os_filter=config.get("os_filter"))
+                   os_filter=config.get("os_filter"),
+                   post=tensors["post"] if config.get("post_taps") else None)

@@ -111,6 +111,12 @@ B16:
   reported_latency: 8
   truth: {latency: 8, linear: false, memory: short, deterministic: true, time_invariant: true,
           family: nonlinear, verdict: [pass]}
+B17:
+  name: Compressor with coloured input and output stages
+  version: "1"
+  reported_latency: 0
+  truth: {latency: 0, linear: false, memory: long, deterministic: true, time_invariant: true,
+          family: nonlinear, verdict: [pass, pass_with_limits]}
 N01:
   name: Unseeded noise
   version: "1"

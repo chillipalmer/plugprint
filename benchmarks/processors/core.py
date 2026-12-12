@@ -1,4 +1,4 @@
-"""The benchmark processors B01 to B16 and negative controls N01 and N02.
+"""The benchmark processors B01 to B17 and negative controls N01 and N02.
 
 Each processor works in float64 internally and keeps all state between
 blocks. Nonlinear stages run inside a 16x streaming oversampler, which adds a
@@ -274,6 +274,21 @@ class B16ShortFilterClip(Processor):
         return self.os(x)
 
 
+class B17ColouredCompressor(Processor):
+    """B12's compressor between gentle input and output stages, as analog
+    style compressors have: a one-pole high-pass at 8 Hz before it and a
+    one-pole low-pass at 20 kHz after it. Even quiet signal is coloured."""
+
+    def __init__(self, fs):
+        super().__init__(fs)
+        self.pre = dsp.Filter(*dsp.one_pole_highpass(8.0, fs))
+        self.comp = B12Compressor(fs)
+        self.out = dsp.Filter(*dsp.one_pole_lowpass(20000.0, fs))
+
+    def process(self, x):
+        return self.out(self.comp.process(self.pre(np.asarray(x, np.float64))))
+
+
 class N01Noise(Processor):
     """Adds unseeded Gaussian noise at -40 dBFS RMS: stochastic by design."""
 
@@ -314,5 +329,6 @@ PROCESSORS = {
     "B06": B06SoftClip, "B07": B07AsymClip, "B08": B08HardClip, "B09": B09WienerHammerstein,
     "B10": B10Parallel, "B11": B11StatefulSaturator, "B12": B12Compressor,
     "B13": B13AllPass, "B14": B14LookaheadLimiter, "B15": B15BaseRateClip, "B16": B16ShortFilterClip,
+    "B17": B17ColouredCompressor,
     "N01": N01Noise, "N02": N02ModDelay,
 }

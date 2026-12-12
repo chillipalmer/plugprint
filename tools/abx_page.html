@@ -1,0 +1,267 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Blind ABX test</title>
+<style>
+  :root { --bg:#f6f5f2; --card:#fff; --ink:#1d1d1f; --mute:#6b6b70; --line:#e2e0da; --acc:#2f5fd0; --ok:#1f8a4c; --bad:#b3401f; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#151517; --card:#1f1f22; --ink:#ececef; --mute:#9a9aa2; --line:#333338; --acc:#7b9cff; --ok:#4cc17f; --bad:#ff7a59; } }
+  * { box-sizing:border-box; }
+  body { margin:0; font:15px/1.5 -apple-system, system-ui, sans-serif; background:var(--bg); color:var(--ink); }
+  main { max-width:860px; margin:0 auto; padding:28px 20px 60px; }
+  h1 { font-size:24px; margin:0 0 4px; }
+  h2 { font-size:18px; margin:0; }
+  .mute { color:var(--mute); }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:18px; margin:14px 0; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(240px, 1fr)); gap:12px; }
+  .clip { cursor:pointer; text-align:left; background:var(--card); color:var(--ink); border:1px solid var(--line); border-radius:12px; padding:14px; font:inherit; }
+  .clip:hover { border-color:var(--acc); }
+  .clip .st { font-size:13px; margin-top:6px; }
+  .row { display:flex; gap:10px; flex-wrap:wrap; align-items:center; }
+  button.k { font-family:inherit; font-weight:600; font-size:22px; width:84px; height:64px; border-radius:12px; border:2px solid var(--line); background:var(--card); color:var(--ink); cursor:pointer; }
+  button.k.on { border-color:var(--acc); background:var(--acc); color:#fff; }
+  button.t { font:inherit; padding:9px 16px; border-radius:9px; border:1px solid var(--line); background:var(--card); color:var(--ink); cursor:pointer; }
+  button.t.primary { background:var(--acc); border-color:var(--acc); color:#fff; }
+  button:disabled { opacity:.45; cursor:default; }
+  .bar { position:relative; height:34px; background:var(--bg); border:1px solid var(--line); border-radius:8px; cursor:pointer; margin:14px 0 6px; overflow:hidden; }
+  .bar .loop { position:absolute; top:0; bottom:0; background:color-mix(in srgb, var(--acc) 18%, transparent); }
+  .bar .head { position:absolute; top:0; bottom:0; width:2px; background:var(--acc); }
+  .small { font-size:13px; }
+  table { border-collapse:collapse; width:100%; font-size:14px; }
+  td, th { padding:7px 8px; border-bottom:1px solid var(--line); text-align:left; }
+  th { color:var(--mute); font-weight:500; }
+  .ok { color:var(--ok); } .bad { color:var(--bad); }
+  kbd { font:12px ui-monospace, monospace; border:1px solid var(--line); border-radius:4px; padding:1px 5px; }
+  textarea { width:100%; height:120px; font:12px ui-monospace, monospace; background:var(--bg); color:var(--ink); border:1px solid var(--line); border-radius:8px; padding:8px; }
+  .hidden { display:none; }
+</style>
+</head>
+<body>
+<main>
+  <h1 id="title"></h1>
+  <p class="mute">Each clip has two versions, A and B, matched in level. X is one of them, picked at random for every trial. Listen as long as you like, switch freely, then say whether X is A or B. Use headphones in a quiet room, at a level you would mix at.</p>
+
+  <section id="home">
+    <div class="grid" id="clips"></div>
+    <div class="card">
+      <h2>Results</h2>
+      <table id="summary"></table>
+      <p class="small mute">p is the chance of scoring at least this well by guessing. Below 0.05 is good evidence you can hear a difference. A clip needs all its trials done to count.</p>
+      <div class="row"><button class="t" id="copy">Copy results</button><button class="t" id="reset">Clear all results</button></div>
+      <textarea id="out" class="hidden" readonly></textarea>
+    </div>
+  </section>
+
+  <section id="test" class="hidden">
+    <div class="card">
+      <div class="row" style="justify-content:space-between">
+        <div><h2 id="cname"></h2><div class="small mute" id="cnote"></div></div>
+        <button class="t" id="back">All clips</button>
+      </div>
+      <p id="progress" class="mute" style="margin:12px 0 6px"></p>
+      <div class="row">
+        <button class="k" data-k="A">A</button>
+        <button class="k" data-k="B">B</button>
+        <button class="k" data-k="X">X</button>
+        <span style="width:12px"></span>
+        <button class="t primary" id="play">Play</button>
+        <button class="t" id="rew">From loop start</button>
+      </div>
+      <div class="bar" id="bar"><div class="loop" id="loopv"></div><div class="head" id="head"></div></div>
+      <div class="row small mute">
+        <span>Loop</span>
+        <input type="range" id="lin" min="0" max="1000" value="0">
+        <input type="range" id="lout" min="0" max="1000" value="1000">
+        <span id="ltxt"></span>
+        <span style="flex:1"></span>
+        <span>Volume</span><input type="range" id="vol" min="0" max="100" value="70">
+      </div>
+      <div class="row" style="margin-top:18px">
+        <button class="t primary" id="ansA">X is A</button>
+        <button class="t primary" id="ansB">X is B</button>
+        <span id="fb" class="small"></span>
+      </div>
+      <p class="small mute" style="margin-top:14px">Keys: <kbd>a</kbd> <kbd>b</kbd> <kbd>x</kbd> switch, <kbd>space</kbd> play or stop, <kbd>r</kbd> back to loop start, <kbd>1</kbd> X is A, <kbd>2</kbd> X is B. Switching keeps the play position.</p>
+    </div>
+  </section>
+</main>
+<script>
+const DATA = /*DATA*/null;
+const $ = (id) => document.getElementById(id);
+const STORE = "abx:" + DATA.title + ":" + DATA.clips.map(c => c.id + c.a.length).join(",");
+let state = JSON.parse(localStorage.getItem(STORE) || "{}");
+const save = () => localStorage.setItem(STORE, JSON.stringify(state));
+const rnd = () => crypto.getRandomValues(new Uint32Array(1))[0] / 2 ** 32;
+
+function binomP(k, n) {          // P(score >= k) when guessing
+  let p = 0, c = 1;
+  for (let i = 0; i <= n; i++) { if (i >= k) p += c; c = c * (n - i) / (i + 1); }
+  return p / 2 ** n;
+}
+const fmtP = (p) => p < 0.001 ? "<0.001" : p.toFixed(3);
+
+function clipState(c) {
+  if (!state[c.id]) state[c.id] = { xs: Array.from({ length: DATA.trials }, () => rnd() < 0.5 ? "A" : "B"), ans: [] };
+  return state[c.id];
+}
+
+function renderHome() {
+  $("title").textContent = DATA.title;
+  document.title = DATA.title;
+  const g = $("clips"); g.innerHTML = "";
+  let tk = 0, tn = 0;
+  const rows = ["<tr><th>Clip</th><th>Score</th><th>p</th><th></th></tr>"];
+  for (const c of DATA.clips) {
+    const s = state[c.id], n = s ? s.ans.length : 0;
+    const k = s ? s.ans.filter((a, i) => a === s.xs[i]).length : 0;
+    const done = n === DATA.trials;
+    const b = document.createElement("button");
+    b.className = "clip";
+    b.innerHTML = `<strong></strong><div class="small mute"></div><div class="st"></div>`;
+    b.children[0].textContent = c.name;
+    b.children[1].textContent = c.note;
+    b.children[2].textContent = done ? `Done: ${k}/${n}` : n ? `${n} of ${DATA.trials} trials` : `${c.seconds} s, ${DATA.trials} trials`;
+    b.onclick = () => openClip(c);
+    g.appendChild(b);
+    if (done) {
+      tk += k; tn += n;
+      const p = binomP(k, n);
+      rows.push(`<tr><td>${esc(c.name)}</td><td>${k}/${n}</td><td class="${p < 0.05 ? "ok" : ""}">${fmtP(p)}</td><td class="small mute">${p < 0.05 ? "heard a difference" : "not distinguished"}</td></tr>`);
+    }
+  }
+  if (tn) { const p = binomP(tk, tn); rows.push(`<tr><td><strong>All finished clips</strong></td><td><strong>${tk}/${tn}</strong></td><td class="${p < 0.05 ? "ok" : ""}"><strong>${fmtP(p)}</strong></td><td></td></tr>`); }
+  else rows.push(`<tr><td colspan="4" class="mute">No clip finished yet.</td></tr>`);
+  $("summary").innerHTML = rows.join("");
+}
+const esc = (s) => s.replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch]));
+
+// ---------------------------------------------------------------- audio
+let ctx, master, cur = null, buffers = {}, sel = "A", playing = false;
+let srcs = [], gains = {}, t0 = 0, off0 = 0, loopIn = 0, loopOut = 1;
+
+async function decode(b64) {
+  const bin = atob(b64), u = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+  return await ctx.decodeAudioData(u.buffer);
+}
+function routed(k) { return k === "X" ? clipState(cur).xs[clipState(cur).ans.length] || "A" : k; }
+function pos() {
+  if (!playing) return off0;
+  const len = loopOut - loopIn, t = off0 + (ctx.currentTime - t0);
+  return t < loopOut ? t : loopIn + ((t - loopIn) % len);
+}
+function stop() {
+  if (playing) off0 = pos();
+  for (const s of srcs) try { s.stop(); } catch (e) {}
+  srcs = []; playing = false; $("play").textContent = "Play";
+}
+function start(at) {
+  stop();
+  const b = buffers[cur.id];
+  off0 = Math.min(Math.max(at, loopIn), loopOut - 0.05);
+  const now = ctx.currentTime + 0.03;
+  for (const k of ["A", "B"]) {
+    const s = ctx.createBufferSource(); s.buffer = b[k];
+    s.loop = true; s.loopStart = loopIn; s.loopEnd = loopOut;
+    const g = ctx.createGain(); g.gain.value = routed(sel) === k ? 1 : 0;
+    s.connect(g).connect(master); s.start(now, off0);
+    srcs.push(s); gains[k] = g;
+  }
+  t0 = now; playing = true; $("play").textContent = "Stop";
+}
+function choose(k) {
+  sel = k;
+  document.querySelectorAll("button.k").forEach(b => b.classList.toggle("on", b.dataset.k === k));
+  if (!playing) return;
+  const now = ctx.currentTime, on = routed(k);
+  for (const kk of ["A", "B"]) {
+    const g = gains[kk].gain; g.cancelScheduledValues(now); g.setValueAtTime(g.value, now);
+    g.linearRampToValueAtTime(kk === on ? 1 : 0, now + 0.008);
+  }
+}
+
+async function openClip(c) {
+  ctx = ctx || new AudioContext();
+  if (!master) { master = ctx.createGain(); master.connect(ctx.destination); $("vol").oninput(); }
+  await ctx.resume();
+  cur = c; clipState(c); save();
+  $("home").classList.add("hidden"); $("test").classList.remove("hidden");
+  $("cname").textContent = c.name; $("cnote").textContent = c.note;
+  $("progress").textContent = "Loading...";
+  if (!buffers[c.id]) buffers[c.id] = { A: await decode(c.a), B: await decode(c.b) };
+  const dur = buffers[c.id].A.duration;
+  $("lin").value = 0; $("lout").value = 1000; loopIn = 0; loopOut = dur; off0 = 0;
+  updLoop(); choose("A"); showTrial(); $("fb").textContent = "";
+}
+function showTrial() {
+  const s = clipState(cur), n = s.ans.length;
+  const done = n >= DATA.trials;
+  $("progress").textContent = done
+    ? `Finished: ${s.ans.filter((a, i) => a === s.xs[i]).length} of ${n} correct (p = ${fmtP(binomP(s.ans.filter((a, i) => a === s.xs[i]).length, n))}).`
+    : `Trial ${n + 1} of ${DATA.trials}`;
+  $("ansA").disabled = $("ansB").disabled = done;
+  document.querySelector('button.k[data-k="X"]').disabled = done;
+  if (done && sel === "X") choose("A");
+}
+function answer(a) {
+  const s = clipState(cur);
+  if (s.ans.length >= DATA.trials) return;
+  s.ans.push(a); save();
+  $("fb").textContent = `Answer ${s.ans.length} saved.`;
+  const wasPlaying = playing, p = pos();
+  stop(); showTrial(); choose(sel);
+  if (wasPlaying) start(p);
+}
+function updLoop() {
+  const dur = buffers[cur.id].A.duration;
+  let a = $("lin").value / 1000 * dur, b = $("lout").value / 1000 * dur;
+  if (b - a < 0.5) { b = Math.min(dur, a + 0.5); a = b - 0.5; }
+  loopIn = a; loopOut = b;
+  $("loopv").style.left = (a / dur * 100) + "%"; $("loopv").style.width = ((b - a) / dur * 100) + "%";
+  $("ltxt").textContent = `${a.toFixed(1)} to ${b.toFixed(1)} s`;
+  if (playing) start(pos());
+}
+function tick() {
+  if (cur && buffers[cur.id]) $("head").style.left = (pos() / buffers[cur.id].A.duration * 100) + "%";
+  requestAnimationFrame(tick);
+}
+
+$("play").onclick = () => playing ? stop() : start(off0);
+$("rew").onclick = () => playing ? start(loopIn) : (off0 = loopIn);
+$("ansA").onclick = () => answer("A");
+$("ansB").onclick = () => answer("B");
+$("back").onclick = () => { stop(); cur = null; $("test").classList.add("hidden"); $("home").classList.remove("hidden"); renderHome(); };
+$("lin").oninput = $("lout").oninput = updLoop;
+$("vol").oninput = () => { if (master) master.gain.value = ($("vol").value / 100) ** 2; };
+$("bar").onclick = (e) => {
+  const r = $("bar").getBoundingClientRect(), t = (e.clientX - r.left) / r.width * buffers[cur.id].A.duration;
+  playing ? start(t) : (off0 = Math.min(Math.max(t, loopIn), loopOut));
+};
+document.querySelectorAll("button.k").forEach(b => b.onclick = () => choose(b.dataset.k));
+document.addEventListener("keydown", (e) => {
+  if (!cur || e.metaKey || e.ctrlKey) return;
+  const k = e.key.toLowerCase();
+  if (k === "a" || k === "b") choose(k.toUpperCase());
+  else if (k === "x" && !document.querySelector('button.k[data-k="X"]').disabled) choose("X");
+  else if (k === " ") { e.preventDefault(); playing ? stop() : start(off0); }
+  else if (k === "r") $("rew").click();
+  else if (k === "1" && !$("ansA").disabled) answer("A");
+  else if (k === "2" && !$("ansB").disabled) answer("B");
+});
+$("copy").onclick = () => {
+  const lines = [DATA.title];
+  for (const c of DATA.clips) {
+    const s = state[c.id]; if (!s || !s.ans.length) continue;
+    const k = s.ans.filter((a, i) => a === s.xs[i]).length;
+    lines.push(`${c.id} ${c.name}: ${k}/${s.ans.length}, p ${fmtP(binomP(k, s.ans.length))}, answers ${s.ans.join("")}, X was ${s.xs.slice(0, s.ans.length).join("")}`);
+  }
+  $("out").value = lines.join("\n"); $("out").classList.remove("hidden"); $("out").select();
+  navigator.clipboard && navigator.clipboard.writeText($("out").value).catch(() => {});
+};
+$("reset").onclick = () => { if (confirm("Clear every answer on this page?")) { state = {}; save(); renderHome(); } };
+$("vol").oninput();
+renderHome(); tick();
+</script>
+</body>
+</html>

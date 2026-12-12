@@ -33,7 +33,14 @@ plugprint fit <capture-id>           # fit and package a model
 plugprint validate <capture-id> <model-id>
 plugprint report <report-id>
 plugprint export <model-id> <directory>
+plugprint render plugin:<label> in.wav out.wav --bundle <path>   # a file through a target
+plugprint render model:<model-id> in.wav out.wav                 # the same file through a clone
 ```
+
+To check a clone by ear, render the same clips through the target and the
+clone, list the pairs in a JSON file and run `python3 tools/abx.py pairs.json
+<directory>`. It aligns and level-matches each pair and writes a single
+offline page that runs a blind ABX test (see the script for the format).
 
 Each run ends in a verdict: pass, pass with limits, partially modelled, fail
 (still improving), budget exhausted, inconclusive (the model families tried

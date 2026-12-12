@@ -1,4 +1,4 @@
-"""Command line: plugprint measure | fit | validate | run | export | report | plugin | pack | unpack."""
+"""Command line: plugprint measure | fit | validate | run | render | export | report | plugin | pack | unpack."""
 from __future__ import annotations
 
 import argparse
@@ -48,11 +48,18 @@ def _backend(args):
     effects = list_effects(args.bundle)
     if not 0 <= args.class_index < len(effects):
         raise SystemExit(f"the bundle has {len(effects)} effect classes")
+    path = records.data_root() / "targets" / f"{ref}.json"
+    if getattr(args, "reuse_settings", False) and not (args.texts or args.values) and path.exists():
+        old = json.loads(path.read_text(encoding="utf-8"))
+        if old.get("class_index") != args.class_index:
+            raise SystemExit(f"'{ref}' was measured with effect class {old.get('class_index')}")
+        target = TargetRef("plugin", ref, str(old.get("version") or "unknown"), "third_party")
+        return kind, ref, PluginBackend(target, Path(args.bundle), args.class_index,
+                                        params={int(k): float(v) for k, v in old["params"].items()})
     chosen, shown = resolve_settings(args.bundle, args.class_index, args.texts, args.values)
     settings = {"class_index": args.class_index, "version": effects[args.class_index].get("version") or "unknown",
                 "params": {str(k): v for k, v in sorted(chosen.items())},
                 "shown": {p["title"]: p.get("display") for p in shown if p["id"] in chosen}}
-    path = records.data_root() / "targets" / f"{ref}.json"
     if path.exists():
         old = json.loads(path.read_text(encoding="utf-8"))
         if old.get("params") != settings["params"] or old.get("class_index") != args.class_index:
@@ -64,6 +71,42 @@ def _backend(args):
         print(f"  {title}: {text}", file=sys.stderr)
     target = TargetRef("plugin", ref, str(settings["version"]), "third_party")
     return kind, ref, PluginBackend(target, Path(args.bundle), args.class_index, params=chosen)
+
+
+def render_file(args) -> dict:
+    """Render a sound file through a target or a clone, offline, and write the
+    result as 32-bit float at the same sample rate and length. Multichannel
+    input is mixed to mono first. Reported latency is removed, so the output
+    lines up with the input as a host with delay compensation would play it."""
+    import numpy as np
+    import soundfile as sf
+
+    from .render import render
+    x, sr = sf.read(args.input, dtype="float32", always_2d=True)
+    x = x.mean(axis=1) if x.shape[1] > 1 else x[:, 0]
+    if args.target.startswith("model:"):
+        from .package import load_package
+        from .validate.backend import ModelBackend
+        mid = args.target.partition(":")[2]
+        man, _ = load_package(mid)
+        limit = float(man["runtime_limits"]["max_input_peak"])
+        peak = float(np.max(np.abs(x))) if len(x) else 0.0
+        if peak > limit:
+            raise SystemExit(f"input peak {peak:.3g} is above the clone's limit of {limit:g}")
+        backend = ModelBackend(lambda: load_package(mid)[1], man["latency_samples"],
+                               man.get("extra_delay_samples", 0), mid, man["provenance"])
+    else:
+        backend = _backend(args)[2]
+    tail = int(args.tail * sr)
+    res = render(backend, x, sample_rate=sr, block_size=args.block, tail=tail + 16384)
+    if not res.ok:
+        raise SystemExit(f"render failed: {res.non_finite} non-finite samples, truncated {res.truncated}")
+    lat = int(res.reported_latency or 0)
+    y = res.output[lat:lat + len(x) + tail]
+    sf.write(args.output, y, sr, subtype="FLOAT", format="WAV")
+    return {"samples": len(y), "sample_rate": sr, "latency_removed": lat,
+            "peak_in": float(np.max(np.abs(x))) if len(x) else 0.0,
+            "peak_out": float(np.max(np.abs(y))) if len(y) else 0.0}
 
 
 def _say(quiet: bool):
@@ -151,6 +194,16 @@ def main(argv: list[str] | None = None) -> int:
                    help="leave a training family out of the dataset (ablation)")
     _plugin_args(p)
 
+    p = sub.add_parser("render", help="render a sound file through a target or a clone")
+    p.add_argument("target", help="benchmark id, plugin:LABEL (stored settings are reused when no --set is "
+                                  "given) or model:ID")
+    p.add_argument("input")
+    p.add_argument("output", help="written as 32-bit float WAV")
+    p.add_argument("--tail", type=float, default=0.0, help="seconds of silence rendered after the input")
+    p.add_argument("--block", type=int, default=512)
+    _plugin_args(p)
+    p.set_defaults(reuse_settings=True)
+
     p = sub.add_parser("export", help="copy a model package out of the data root")
     p.add_argument("model")
     p.add_argument("destination")
@@ -213,6 +266,10 @@ def main(argv: list[str] | None = None) -> int:
         rep = run(kind, ref, preset=args.preset, budget_s=args.budget, progress=say, backend=backend,
                   grade=args.grade, adaptive=args.adaptive, exclude_families=tuple(args.exclude_family))
         print_report(rep)
+    elif args.cmd == "render":
+        info = render_file(args)
+        say(f"wrote {info['samples']} samples, peak in {info['peak_in']:.3g}, out {info['peak_out']:.3g}, "
+            f"latency removed {info['latency_removed']}")
     elif args.cmd == "export":
         from .package import export_package
         out = export_package(args.model, args.destination, allow_third_party=args.allow_third_party)

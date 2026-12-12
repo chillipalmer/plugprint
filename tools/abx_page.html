@@ -34,7 +34,12 @@
   .ok { color:var(--ok); } .bad { color:var(--bad); }
   kbd { font:12px ui-monospace, monospace; border:1px solid var(--line); border-radius:4px; padding:1px 5px; }
   textarea { width:100%; height:120px; font:12px ui-monospace, monospace; background:var(--bg); color:var(--ink); border:1px solid var(--line); border-radius:8px; padding:8px; }
-  .hidden { display:none; }
+  .hidden { display:none !important; }
+  .dots { display:flex; gap:6px; margin-bottom:12px; }
+  .dots span { width:12px; height:12px; border-radius:50%; border:2px solid var(--line); }
+  .dots span.done { background:var(--acc); border-color:var(--acc); }
+  .dots span.now { border-color:var(--acc); }
+  #fb { font-weight:600; }
 </style>
 </head>
 <body>
@@ -59,7 +64,8 @@
         <div><h2 id="cname"></h2><div class="small mute" id="cnote"></div></div>
         <button class="t" id="back">All clips</button>
       </div>
-      <p id="progress" class="mute" style="margin:12px 0 6px"></p>
+      <p id="progress" style="margin:12px 0 4px; font-weight:600"></p>
+      <div id="dots" class="dots"></div>
       <div class="row">
         <button class="k" data-k="A">A</button>
         <button class="k" data-k="B">B</button>
@@ -77,12 +83,16 @@
         <span style="flex:1"></span>
         <span>Volume</span><input type="range" id="vol" min="0" max="100" value="70">
       </div>
-      <div class="row" style="margin-top:18px">
+      <div class="row" style="margin-top:18px" id="askrow">
         <button class="t primary" id="ansA">X is A</button>
         <button class="t primary" id="ansB">X is B</button>
-        <span id="fb" class="small"></span>
       </div>
-      <p class="small mute" style="margin-top:14px">Keys: <kbd>a</kbd> <kbd>b</kbd> <kbd>x</kbd> switch, <kbd>space</kbd> play or stop, <kbd>r</kbd> back to loop start, <kbd>1</kbd> X is A, <kbd>2</kbd> X is B. Switching keeps the play position.</p>
+      <div class="row hidden" style="margin-top:18px" id="nextrow">
+        <span id="fb"></span>
+        <button class="t primary" id="next">Next trial</button>
+        <button class="t primary hidden" id="nextclip">Next clip</button>
+      </div>
+      <p class="small mute" style="margin-top:14px">Keys: <kbd>a</kbd> <kbd>b</kbd> <kbd>x</kbd> switch, <kbd>space</kbd> play or stop, <kbd>r</kbd> back to loop start, <kbd>1</kbd> X is A, <kbd>2</kbd> X is B, <kbd>enter</kbd> next. Switching keeps the play position.</p>
     </div>
   </section>
 </main>
@@ -192,26 +202,36 @@ async function openClip(c) {
   if (!buffers[c.id]) buffers[c.id] = { A: await decode(c.a), B: await decode(c.b) };
   const dur = buffers[c.id].A.duration;
   $("lin").value = 0; $("lout").value = 1000; loopIn = 0; loopOut = dur; off0 = 0;
-  updLoop(); choose("A"); showTrial(); $("fb").textContent = "";
+  pending = false; updLoop(); choose("A"); showTrial();
 }
+let pending = false;      // answered, waiting for "Next trial"
+function score(s) { return s.ans.filter((a, i) => a === s.xs[i]).length; }
+function nextClip() { return DATA.clips.find(c => c !== cur && (!state[c.id] || state[c.id].ans.length < DATA.trials)); }
 function showTrial() {
-  const s = clipState(cur), n = s.ans.length;
-  const done = n >= DATA.trials;
-  $("progress").textContent = done
-    ? `Finished: ${s.ans.filter((a, i) => a === s.xs[i]).length} of ${n} correct (p = ${fmtP(binomP(s.ans.filter((a, i) => a === s.xs[i]).length, n))}).`
-    : `Trial ${n + 1} of ${DATA.trials}`;
-  $("ansA").disabled = $("ansB").disabled = done;
-  document.querySelector('button.k[data-k="X"]').disabled = done;
-  if (done && sel === "X") choose("A");
+  const s = clipState(cur), n = s.ans.length, done = n >= DATA.trials;
+  $("dots").innerHTML = s.xs.map((_, i) => `<span class="${i < n ? "done" : i === n && !done ? "now" : ""}"></span>`).join("");
+  $("progress").textContent = done ? `Clip finished: ${score(s)} of ${n} correct (p = ${fmtP(binomP(score(s), n))})`
+    : pending ? `Trial ${n} of ${DATA.trials} answered` : `Trial ${n + 1} of ${DATA.trials}: is X the same as A or as B?`;
+  const waiting = pending || done;
+  $("askrow").classList.toggle("hidden", waiting);
+  $("nextrow").classList.toggle("hidden", !waiting);
+  $("next").classList.toggle("hidden", done);
+  const nc = nextClip();
+  $("nextclip").classList.toggle("hidden", !(done && nc));
+  $("fb").textContent = done ? (nc ? "" : "All clips finished. Go back to see the results.") : "Answer saved.";
+  document.querySelector('button.k[data-k="X"]').disabled = waiting;
+  if (waiting && sel === "X") choose("A");
 }
 function answer(a) {
   const s = clipState(cur);
-  if (s.ans.length >= DATA.trials) return;
+  if (pending || s.ans.length >= DATA.trials) return;
   s.ans.push(a); save();
-  $("fb").textContent = `Answer ${s.ans.length} saved.`;
-  const wasPlaying = playing, p = pos();
-  stop(); showTrial(); choose(sel);
-  if (wasPlaying) start(p);
+  pending = true;
+  stop(); off0 = loopIn; showTrial();
+}
+function nextTrial() {
+  if (!pending) return;
+  pending = false; off0 = loopIn; choose("A"); showTrial();
 }
 function updLoop() {
   const dur = buffers[cur.id].A.duration;
@@ -231,7 +251,9 @@ $("play").onclick = () => playing ? stop() : start(off0);
 $("rew").onclick = () => playing ? start(loopIn) : (off0 = loopIn);
 $("ansA").onclick = () => answer("A");
 $("ansB").onclick = () => answer("B");
-$("back").onclick = () => { stop(); cur = null; $("test").classList.add("hidden"); $("home").classList.remove("hidden"); renderHome(); };
+$("next").onclick = nextTrial;
+$("nextclip").onclick = () => { const c = nextClip(); stop(); if (c) openClip(c); };
+$("back").onclick = () => { stop(); pending = false; cur = null; $("test").classList.add("hidden"); $("home").classList.remove("hidden"); renderHome(); };
 $("lin").oninput = $("lout").oninput = updLoop;
 $("vol").oninput = () => { if (master) master.gain.value = ($("vol").value / 100) ** 2; };
 $("bar").onclick = (e) => {
@@ -246,8 +268,9 @@ document.addEventListener("keydown", (e) => {
   else if (k === "x" && !document.querySelector('button.k[data-k="X"]').disabled) choose("X");
   else if (k === " ") { e.preventDefault(); playing ? stop() : start(off0); }
   else if (k === "r") $("rew").click();
-  else if (k === "1" && !$("ansA").disabled) answer("A");
-  else if (k === "2" && !$("ansB").disabled) answer("B");
+  else if (k === "1") answer("A");
+  else if (k === "2") answer("B");
+  else if (k === "enter" || k === "n") { e.preventDefault(); pending ? nextTrial() : (!$("nextclip").classList.contains("hidden") && $("nextclip").click()); }
 });
 $("copy").onclick = () => {
   const lines = [DATA.title];

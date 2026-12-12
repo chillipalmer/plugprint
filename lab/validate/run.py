@@ -94,7 +94,7 @@ def test_split_esr(model: Model, view: DatasetView, latency_offset: int,
 
 def validate(capture: Capture, manifest: dict, model: Model, *, fit_history: list[float],
              budget_exhausted: bool, stalled: bool = False, progress=None, aliasing_mode: str = "authentic",
-             enhanced: dict | None = None, adaptive: list | None = None) -> dict:
+             enhanced: dict | None = None, adaptive: list | None = None, budget: dict | None = None) -> dict:
     """Validate one package. `aliasing_mode` picks the aliasing row: an
     authentic clone must match the target's alias products, an enhanced one
     may only stay below them. `enhanced` is the report of the enhanced
@@ -191,6 +191,7 @@ def validate(capture: Capture, manifest: dict, model: Model, *, fit_history: lis
                                      "test_esr": enhanced["metrics"]["test_esr"],
                                      "grade": enhanced["metrics"]["grade"]["name"]}} if enhanced else {}),
                     **({"adaptive": adaptive} if adaptive else {}),
+                    **({"budget": budget} if budget else {}),
                     "family": manifest["family"], "profile": {k: v for k, v in prof.items() if k != "evidence"}},
         "checks": [_clean(r) for r in rows],
         "verdict": verdict,

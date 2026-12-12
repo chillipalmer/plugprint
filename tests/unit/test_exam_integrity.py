@@ -125,9 +125,9 @@ def test_adaptive_run_never_reads_the_test_split_before_the_exam(monkeypatch):
 
     real_examine = pipeline.examine
 
-    def examine(fitted, progress=None, adaptive=None):
+    def examine(fitted, progress=None, **kw):
         state["exam"] = True
-        return real_examine(fitted, progress, adaptive)
+        return real_examine(fitted, progress, **kw)
     monkeypatch.setattr(pipeline, "examine", examine)
 
     rep = pipeline.run("benchmark", "B03", preset="quick", budget_s=600.0, adaptive=True, resume=False)

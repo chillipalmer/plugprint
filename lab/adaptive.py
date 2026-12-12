@@ -45,6 +45,8 @@ MAX_ROUNDS = 3
 EXTRA_SHARE = 0.2
 #: probes rendered twice per round, for a measured repeat null
 REPEAT_PROBES = 2
+#: a probe round is not started with less compute budget than this for its fit
+MIN_ROUND_S = 60.0
 PROBE_SEED_BASE = 41_000
 PROBE_S = 2.0
 WARMUP_S = 1.0
@@ -286,7 +288,7 @@ def run_adaptive(first, report: dict, backend: RenderBackend, fit, diagnose, bud
             say("adaptive: probe allowance used")
             break
         remaining = budget_s - (time.monotonic() - t0)
-        if remaining <= 0:
+        if remaining / (rounds - k + 1) < MIN_ROUND_S:
             say("adaptive: compute budget used")
             break
         per_round = left / (rounds - k + 1)
@@ -300,7 +302,9 @@ def run_adaptive(first, report: dict, backend: RenderBackend, fit, diagnose, bud
             f"{sum(len(s.samples) for s, _ in probes) / 48000:.1f} s")
         cap = add_probes(current.capture, backend, probes, progress)
         remaining = budget_s - (time.monotonic() - t0)
-        current = fit(cap, max(60.0, remaining / (rounds - k + 1)), best.model)
+        # The round's fit gets its share of what is left after the probes
+        # were rendered, never more than is left.
+        current = fit(cap, max(0.0, remaining) / (rounds - k + 1), best.model)
         cur_report = diagnose(current)
         history.append(_entry(k, current, cur_report, len(probes)))
         say(f"adaptive round {k}: {cur_report['verdict']['outcome']} on diagnostics, "

@@ -73,7 +73,7 @@ def diagnose_fitted(fitted: Fitted, progress=None) -> dict:
                     budget_exhausted=fitted.budget_exhausted, stalled=fitted.stalled, progress=progress)
 
 
-def examine(fitted: Fitted, progress=None, adaptive: list | None = None) -> dict:
+def examine(fitted: Fitted, progress=None, adaptive: list | None = None, budget: dict | None = None) -> dict:
     """The final exam of a frozen clone (lab.validate.run): the enhanced
     package first, then the authentic one, whose report is returned."""
     say = progress or (lambda m: None)
@@ -86,7 +86,7 @@ def examine(fitted: Fitted, progress=None, adaptive: list | None = None) -> dict
     say("authentic clone")
     report = validate(fitted.capture, fitted.manifest, fitted.model, fit_history=fitted.history,
                       budget_exhausted=fitted.budget_exhausted, stalled=fitted.stalled, progress=progress,
-                      aliasing_mode="authentic", enhanced=second, adaptive=adaptive)
+                      aliasing_mode="authentic", enhanced=second, adaptive=adaptive, budget=budget)
     # The fit's checkpoint goes once the clone has been examined, so a run
     # stopped during the exam resumes without fitting again.
     checkpoint.clear(f"fit_{fitted.capture.record['id']}")
@@ -163,7 +163,10 @@ def run(kind: str, ref: str, preset: str = "full", budget_s: float = 7200.0, pro
             fitted, history = adaptive_mod.run_adaptive(
                 fitted, first, backend, refit, lambda f: diagnose_fitted(f, progress),
                 budget_s=budget_s - (time.monotonic() - t0), progress=progress, rounds=adaptive_mod.MAX_ROUNDS)
-    report = examine(fitted, progress, adaptive=history)
+    used = time.monotonic() - t0
+    report = examine(fitted, progress, adaptive=history,
+                     budget={"budget_s": round(budget_s, 1), "used_s": round(used, 1),
+                             "overrun_s": round(max(0.0, used - budget_s), 1)})
     for cid in {capture.record["id"], *(r["capture_id"] for r in history or [])}:
         checkpoint.clear(f"fit_{cid}")
     checkpoint.clear(key)

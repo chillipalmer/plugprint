@@ -173,11 +173,17 @@ thresholds and verdicts do not change.
 | inconclusive | a core row fails and every model family tried stopped improving (dev ESR better by under 10% over three rounds, or every round used); a richer family may still succeed |
 | unmodellable | the profile rules out snapshot mode: stochastic, time-varying, memory over 2 s, or block-size dependent |
 
-The compute budget is a hard limit. No round starts with less than a minute
-left or when the last round's duration would overrun it, and each round gets
-at most 80% of what is left: Wiener-Hammerstein and recurrent fits stop
+The compute budget is a hard limit, give or take one round. No round starts
+with less than a minute left or when the last round's duration would
+overrun it, and each round gets at most 80% of what is left:
+Wiener-Hammerstein fits stop their starts, knot adaptation, iterations and
+corner trials at that limit (keeping the best so far), recurrent fits stop
 their iterations, and level-dependent fits stop their detector polishes and
-keep the best point so far. When a family stalls and the schedule holds
+keep the best point so far. The first round always runs, since a run
+without a model has nothing to examine, so a run can overrun by at most one
+round's overheads. Adaptive probe rounds share what is left equally and are
+skipped when a share would be under a minute. The exam report records the
+budget, the time used before the exam and any overrun. When a family stalls and the schedule holds
 another family, the next family is tried before the run stops.
 
 ## Splits and the final exam

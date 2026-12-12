@@ -456,7 +456,11 @@ def fit_wh(train_pairs, sample_rate: int, cfg: WHConfig, progress=None, linear_i
         say(f"wh warm start: train ESR {loss:.3e}")
         best_start = (loss, branches)
         starts = []
+    over = lambda: time.monotonic() - t_start > cfg.time_limit_s
     for i, pres in enumerate(starts):
+        if best_start is not None and over():
+            say(f"wh time limit reached after {i}/{len(starts)} starts")
+            break
         brs = fresh(pres)
         solve_linear_parts(brs)
         loss = _loss_and_grad_a(brs, data, spec)[0]
@@ -482,6 +486,9 @@ def fit_wh(train_pairs, sample_rate: int, cfg: WHConfig, progress=None, linear_i
 
     if cfg.adapt_knots and start is None:
         for k in range(2):
+            if over():
+                say("wh time limit reached before knot adaptation")
+                break
             loss = adapt(branches)
             say(f"wh knots {k + 1}/2: train ESR {loss:.3e}")
             best_start = (loss, branches)
@@ -506,12 +513,12 @@ def fit_wh(train_pairs, sample_rate: int, cfg: WHConfig, progress=None, linear_i
         if loss < best[0]:
             best = (loss, snapshot())
     if cfg.adapt_knots and start is None:   # a warm start keeps the corners it was fitted with
-        best = _try_corners(best, branches, data, spec, solve_linear_parts, say)
+        best = _try_corners(best, branches, data, spec, solve_linear_parts, say, over)
     params = [{"a": a, "coef": c, "r": r, "b": b, "knots": u} for a, c, r, b, u in best[1]]
     return WHModel(sample_rate, params, cfg.oversampling, cfg.os_filter)
 
 
-def _try_corners(best, branches, data, spec, solve_linear_parts, say):
+def _try_corners(best, branches, data, spec, solve_linear_parts, say, over=lambda: False):
     """Per branch, gather knots into sharp corners where the curve bends most
     (a hard clipper's knees), nudged by a fraction of the local knot gap;
     keep a change only if the training loss improves clearly: on a smooth
@@ -529,6 +536,10 @@ def _try_corners(best, branches, data, spec, solve_linear_parts, say):
             continue
         gaps = [float(np.min(np.abs(unit[1:-1] - w)) + 1e-4) for w in corners]
         for shift in (0.0, -0.5, 0.5):
+            if over():
+                say("wh time limit reached during corner trials")
+                restore(best[1])
+                return best
             trial = dsp.corner_unit_knots(unit, [w + shift * g for w, g in zip(corners, gaps)])
             if trial is None:
                 continue

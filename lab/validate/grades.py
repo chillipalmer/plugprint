@@ -87,7 +87,13 @@ def aspect_grades(rows: list[dict] | None) -> dict[str, str | None]:
         if isinstance(r.get("value"), bool) or not (math.isfinite(v) and math.isfinite(lim)) or lim <= 0:
             continue
         frac = abs(v) / lim
-        out[r["name"]] = next((n for n in _ORDER if frac <= ASPECT_SCALE[n]), None)
+        name = next((n for n in _ORDER if frac <= ASPECT_SCALE[n]), None)
+        if r.get("passed") is False:
+            # A row can fail on a part its value does not show (dynamics:
+            # timing is the value, gain change can fail too); a failed row
+            # is never better than functional.
+            name = worst(name, "functional")
+        out[r["name"]] = name
     return out
 
 

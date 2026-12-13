@@ -64,3 +64,13 @@ def test_listening_records_round_trip():
     assert listening.load("mdl_none") is None
     rec = listening.save("mdl_x", [{"name": n, "trials": 16, "correct": 8} for n in "abc"])
     assert rec["transparent"] and listening.load("mdl_x")["transparent"]
+
+
+def test_a_failed_row_is_never_better_than_functional_and_says_why():
+    from lab.validate.verdict import decide
+    row = {"name": "dynamics_timing_rel", "value": 0.0909, "limit": 0.1, "passed": False, "core": False,
+           "applicable": True, "note": "gain change error 0.543 dB", "failing": "step12 down gain"}
+    assert aspect_grades([row]) == {"dynamics_timing_rel": "functional"}
+    v = decide([row], [1e-3], False)
+    assert v["outcome"] == "pass_with_limits"
+    assert v["reasons"] == ["dynamics_timing_rel fails: gain change error 0.543 dB (step12 down gain)"]

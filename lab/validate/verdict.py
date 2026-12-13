@@ -56,10 +56,9 @@ def decide(rows: list[dict], history: list[float], budget_exhausted: bool, stall
     if not core_fail and not secondary_fail:
         return {"outcome": "pass", "reasons": ["every applicable threshold met"], "limitations": limitations, **base}
     if not core_fail:
-        reasons = [f"{r['name']} {r['value']} exceeds {r['limit']}"
-                   + (f" ({r['failing']})" if r.get("failing") else "") for r in secondary_fail]
+        reasons = [_reason(r, "exceeds") for r in secondary_fail]
         return {"outcome": "pass_with_limits", "reasons": reasons, "limitations": limitations + reasons, **base}
-    reasons = [f"{r['name']} {r['value']} misses {r['limit']}" for r in core_fail]
+    reasons = [_reason(r, "misses") for r in core_fail]
     how = ("the compute budget ran out" if budget_exhausted else
            "every model family tried stopped improving" if stalled else
            "dev ESR is still improving by more than 10% per round" if _still_improving(history) else
@@ -91,3 +90,16 @@ def _still_improving(history: list[float]) -> bool:
     last = history[-1]
     prev = history[-2]
     return prev > 0 and (prev - last) / prev > VERDICT["stall_improvement"]
+
+
+def _reason(r: dict, verb: str) -> str:
+    """Why a row failed. When its value is inside its limit, another part
+    of the row failed (its note says which), so the value is not quoted as
+    the miss."""
+    v, lim = r.get("value"), r.get("limit")
+    inside = isinstance(v, (int, float)) and isinstance(lim, (int, float)) and not isinstance(v, bool) and abs(v) <= lim
+    if inside:
+        text = f"{r['name']} fails" + (f": {r['note']}" if r.get("note") else "")
+    else:
+        text = f"{r['name']} {v} {verb} {lim}"
+    return text + (f" ({r['failing']})" if r.get("failing") else "")

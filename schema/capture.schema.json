@@ -379,6 +379,76 @@
           "type": "string"
         }
       }
+    },
+    "consistency": {
+      "description": "Offline versus real-time and block-size renders of a short fixed signal (plugin targets). Describes the target; does not change a verdict.",
+      "type": "object",
+      "required": [
+        "reference",
+        "limit_db",
+        "rows",
+        "consistent"
+      ],
+      "properties": {
+        "reference": {
+          "type": "object"
+        },
+        "repeat_null_db": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "limit_db": {
+          "type": "number"
+        },
+        "consistent": {
+          "type": "boolean"
+        },
+        "rows": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "name",
+              "what",
+              "applicable"
+            ],
+            "properties": {
+              "name": {
+                "enum": [
+                  "block_small",
+                  "block_large",
+                  "mode_realtime"
+                ]
+              },
+              "what": {
+                "type": "string"
+              },
+              "applicable": {
+                "type": "boolean"
+              },
+              "passed": {
+                "type": "boolean"
+              },
+              "null_db": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "limit_db": {
+                "type": "number"
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
     }
   }
 }

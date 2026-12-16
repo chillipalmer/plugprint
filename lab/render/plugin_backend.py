@@ -150,7 +150,7 @@ class PluginInstance:
             try:
                 info = self.worker.request({"cmd": "open", "class": backend.class_index,
                                             "sample_rate": int(sample_rate), "max_block": backend.max_block,
-                                            "channels": backend.channels})
+                                            "channels": backend.channels, "mode": backend.mode})
             except RenderError as exc:
                 if self.worker.proc.poll() is None and "refused" in str(exc):
                     raise RenderUnsupported(str(exc)) from exc
@@ -223,6 +223,7 @@ class PluginBackend:
     max_block: int = 4096
     timeout_s: float = 30.0
     settle_s: float = 0.5      # silence rendered and discarded after settings are applied
+    mode: str = "offline"      # the plugin's process mode: "offline" or "realtime"
 
     def new_instance(self, sample_rate: int) -> PluginInstance:
         return PluginInstance(self, sample_rate)

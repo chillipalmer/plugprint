@@ -4,7 +4,9 @@
 //   "Selftest B04"   the B04 peaking biquad (1 kHz, +9 dB, Q 2)
 //   "Selftest B06"   the B06 soft clip inside the same 16x oversampler, 48 or 96 kHz
 //   "Selftest Fault" a pass-through whose "Fault" parameter makes it crash,
-//                    hang or output NaN, so the host's failure handling can be tested
+//                    hang or output NaN, so the host's failure handling can be tested;
+//                    in real-time process mode it also lowers its output by 10%, so
+//                    the lab's offline versus real-time check has a target that fails it
 //
 // Every effect has a "Trim" parameter (-12 to +12 dB, default 0 dB) that is
 // saved in the component state, so parameter and state round trips can be
@@ -209,7 +211,9 @@ public:
 		if (kind == kFault)
 			applyFault ();
 
-		const double g = trimGain (trim);
+		double g = trimGain (trim);
+		if (kind == kFault && data.processMode == kRealtime)
+			g *= 0.9;
 		const int32 channels = data.outputs[0].numChannels;
 		for (int32 ch = 0; ch < channels && ch < 2; ++ch)
 		{

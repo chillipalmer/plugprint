@@ -56,6 +56,19 @@ different experiment, recorded as such.
     Training material includes stepped steady tones, whose RMS level is
     close to their peak level, as the measurement's tones are.
 
+## Render consistency
+
+Plugin captures end with a consistency check (`lab/consistency.py`). A fixed
+6 s signal (log sweep at −12 dBFS, noise bursts at −30, −18 and −6 dBFS, and a
+220 Hz tone stepping between −24 and −6 dBFS) is rendered from fresh
+instances: offline at the capture's block size twice (reference and repeat),
+offline at 64 and 4096 samples, and in real-time process mode. Each variant
+is nulled against the reference, after removing any difference in reported
+latency. A null above the limit (−100 dB, or 6 dB above the repeat null if
+that is higher) marks the target as block- or mode-dependent. The rows are
+kept in the capture and shown in each report; they describe the target and
+do not change a verdict, since the clone is always fitted to offline renders.
+
 ## Behaviour taxonomy
 
 `lab/taxonomy/profile.py` turns the measurement into a profile. Every

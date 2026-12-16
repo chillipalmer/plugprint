@@ -38,7 +38,8 @@ worker binary elsewhere.
 
 - Loads one bundle and lists its effect classes (name, vendor, version,
   categories, class id).
-- Opens one class at a sample rate, offline, 32-bit, with the main input and
+- Opens one class at a sample rate, offline (or in real-time process mode
+  when asked, for the consistency check), 32-bit, with the main input and
   output buses set to mono, or to stereo when the plugin refuses mono; extra
   buses (sidechains) are switched off. A mono signal feeds both stereo inputs,
   the left output is returned, and the largest left/right difference is

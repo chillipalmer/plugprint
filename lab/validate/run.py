@@ -192,6 +192,7 @@ def validate(capture: Capture, manifest: dict, model: Model, *, fit_history: lis
                                      "grade": enhanced["metrics"]["grade"]["name"]}} if enhanced else {}),
                     **({"adaptive": adaptive} if adaptive else {}),
                     **({"budget": budget} if budget else {}),
+                    **({"consistency": capture.record["consistency"]} if "consistency" in capture.record else {}),
                     "family": manifest["family"], "profile": {k: v for k, v in prof.items() if k != "evidence"}},
         "checks": [_clean(r) for r in rows],
         "verdict": verdict,

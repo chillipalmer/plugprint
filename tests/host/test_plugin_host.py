@@ -145,3 +145,13 @@ def test_full_pipeline_through_the_host_nonlinear():
     from lab.pipeline import run
     report = run("plugin", "selftest-B06", preset="full", backend=backend("B06"), resume=False)
     assert report["verdict"]["outcome"] == "pass", report["verdict"]["reasons"]
+
+
+def test_render_consistency_finds_a_mode_dependent_plugin():
+    from lab import consistency
+    fault = pb.PluginBackend(TargetRef("plugin", "selftest-fault", "1", "benchmark"), BUNDLE, 2)
+    rows = {r["name"]: r for r in consistency.check(fault)["rows"]}
+    assert rows["block_small"]["passed"] and rows["block_large"]["passed"]
+    assert not rows["mode_realtime"]["passed"] and -21.0 < rows["mode_realtime"]["null_db"] < -19.0
+    res = consistency.check(pb.PluginBackend(TargetRef("plugin", "selftest-b04", "1", "benchmark"), BUNDLE, 0))
+    assert res["consistent"]

@@ -74,6 +74,12 @@ def run_capture(backend: RenderBackend, measure_cfg: MeasureConfig, dataset_cfg:
         cap["extra_families"] = list(dataset_cfg.extra_families)
     if dataset_cfg.test_generation:
         cap["test_generation"] = int(dataset_cfg.test_generation)
+    if m.target.get("kind") == "plugin":
+        # Benchmarks are the same in every mode by construction; plugins may not be.
+        from .consistency import check
+        if progress:
+            progress("render consistency: offline against real-time mode and other block sizes")
+        cap["consistency"] = check(backend, fs=dataset_cfg.sample_rate, block=dataset_cfg.block_size)
     records.write_record(cap)
     return Capture(cap, m)
 

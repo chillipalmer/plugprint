@@ -184,6 +184,19 @@ def print_report(rep: dict) -> None:
         e = mt["enhanced"]
         print(f"  enhanced clone {e['model_id']}: {e['outcome']}, test ESR {e['test_esr']:.3g}, "
               f"grade {e['grade'] or 'none'} (report {e['report_id']})")
+    con = mt.get("consistency")
+    if con:
+        print("\n  render consistency (describes the target, not the clone): "
+              + ("same in every variant" if con["consistent"] else "DIFFERS"))
+        for r in con["rows"]:
+            if not r["applicable"]:
+                res = "not offered"
+            elif r.get("reason"):
+                res = r["reason"]
+            else:
+                val = "identical" if r["null_db"] is None and r.get("passed") else f"{r['null_db']} dB"
+                res = f"null {val}, limit {r['limit_db']} dB, " + ("same" if r["passed"] else "DIFFERS")
+            print(f"    {r['what']}: {res}")
     for r in mt.get("adaptive", []):
         esr = r.get("diag_esr")
         print(f"  adaptive round {r['round']}: {r['outcome']} on diagnostics, diagnostic ESR "

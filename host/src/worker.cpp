@@ -11,7 +11,8 @@
 //
 //   {"cmd":"hello"}                                       -> {"ok":true,"protocol":1}
 //   {"cmd":"load","path":P}                               -> {"ok":true,"classes":[...]}
-//   {"cmd":"open","class":I,"sample_rate":SR,"max_block":N,"channels":"auto|mono|stereo"}
+//   {"cmd":"open","class":I,"sample_rate":SR,"max_block":N,"channels":"auto|mono|stereo",
+//    "mode":"offline|realtime"}
 //                                                         -> {"ok":true,"latency":L,"tail":T,"channels":C}
 //   {"cmd":"params"}  -> {"ok":true,"params":[{id,title,units,steps,default,flags,value,display}]}
 //   {"cmd":"value_of","id":ID,"text":"..."}               -> {"ok":true,"value":V}
@@ -332,6 +333,10 @@ public:
 		sampleRate = r.count ("sample_rate") ? r["sample_rate"].n : 48000.0;
 		maxBlock = r.count ("max_block") ? static_cast<int32> (r["max_block"].n) : 4096;
 		const std::string want = r.count ("channels") ? r["channels"].s : "auto";
+		const std::string modeName = r.count ("mode") ? r["mode"].s : "offline";
+		if (modeName != "offline" && modeName != "realtime")
+			return fail ("mode is offline or realtime");
+		const int32 mode = modeName == "realtime" ? kRealtime : kOffline;
 
 		provider = owned (new PlugProvider (module->getFactory (), classes[index], true));
 		if (!provider->initialize ())
@@ -350,7 +355,7 @@ public:
 		if (!setupBuses (want))
 			return fail ("the plugin accepts neither a mono nor a stereo main bus pair");
 
-		ProcessSetup setup {kOffline, kSample32, maxBlock, sampleRate};
+		ProcessSetup setup {mode, kSample32, maxBlock, sampleRate};
 		if (processor->setupProcessing (setup) != kResultOk)
 			return fail ("the plugin refused the process setup (sample rate or block size)");
 		if (!data.prepare (*component, maxBlock, kSample32))
@@ -372,11 +377,11 @@ public:
 		                ProcessContext::kTimeSigValid | ProcessContext::kContTimeValid;
 		data.processContext = &context;
 		data.inputParameterChanges = &paramChanges;
-		data.processMode = kOffline;
+		data.processMode = mode;
 
 		reply ("{\"ok\":true,\"latency\":" + num (processor->getLatencySamples ()) +
 		       ",\"tail\":" + num (processor->getTailSamples ()) +
-		       ",\"channels\":" + num (channels) + ",\"max_block\":" + num (maxBlock) + "}");
+		       ",\"channels\":" + num (channels) + ",\"max_block\":" + num (maxBlock) + ",\"mode\":\"" + modeName + "\"}");
 	}
 
 	void params ()

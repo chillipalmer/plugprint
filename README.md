@@ -59,8 +59,10 @@ cannot be modelled:
 - one mono input and output; independent stereo channels and sidechain
   inputs are switched off
 - one fixed setting per clone; knob-conditioned clones are a later milestone
-- renders run in the host's offline mode at the capture's sample rate and
-  block size; real-time mode and other rates are not yet compared
+- clones are fitted to renders in the host's offline mode at the capture's
+  sample rate and block size; for plugins, each capture also records whether
+  real-time mode and other block sizes sound different, but other sample
+  rates are not yet compared
 - behaviour that changes between identical renders (noise, drift,
   modulation) or whose memory is longer than 2 s is reported as
   unmodellable in snapshot mode rather than modelled

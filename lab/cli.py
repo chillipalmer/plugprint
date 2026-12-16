@@ -346,6 +346,8 @@ def main(argv: list[str] | None = None) -> int:
     csub.add_parser("list", help="show the catalogue (private: do not paste it anywhere public)")
     csub.add_parser("check", help="names on the denylist, and no name or bundle path in any record")
 
+    sub.add_parser("sweep-report", help="summarise a sweep of catalogued plugins (see tools/sweep.py)")
+
     p = sub.add_parser("pack", help="write a capture and everything it needs into one file")
     p.add_argument("capture")
     p.add_argument("destination", help="file or directory")
@@ -440,6 +442,11 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"{q['id']:>10}  {q['title']:32} {q.get('display') or '':>14} {q['units']:6} {kind}")
             finally:
                 inst.close()
+    elif args.cmd == "sweep-report":
+        from .sweep_report import write
+        public, private = write()
+        print(public.read_text(encoding="utf-8"))
+        print(f"anonymous summary: {public}\nprivate report: {private}")
     elif args.cmd == "catalogue":
         return _catalogue(args)
     elif args.cmd == "pack":

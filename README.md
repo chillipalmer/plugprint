@@ -39,7 +39,12 @@ plugprint catalogue add <bundle> --category "clean eq"           # a real plugin
 ```
 
 Real plugins are named by anonymous catalogue labels such as `plugin:P001-b`;
-see docs/privacy.md.
+see docs/privacy.md. To clone many of them, list labels one per line in a
+plan file and run `python3 tools/sweep.py plan.txt --budget 3600`: each label
+gets its own end-to-end run, the sweep resumes where it stopped, and a plugin
+that crashes or hangs is recorded and skipped. `plugprint sweep-report` then
+writes an anonymous summary (`sweep/summary.md` in the data root: verdicts,
+grades and failure tags) and a private report with the plugins' names.
 
 To check a clone by ear, render the same clips through the target and the
 clone, list the pairs in a JSON file and run `python3 tools/abx.py pairs.json

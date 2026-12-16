@@ -25,6 +25,26 @@ and `PLUGPRINT_DENY_NAMES` and runs the scanner with `--require-denylists`, so
 CI fails closed: without both lists the privacy job fails. Locally, without
 them, the scanner warns and the identifier and name rules are inactive.
 
+## Real plugins
+
+Real plugins are known in the repository, records and reports only by
+anonymous catalogue labels such as `P007-b` (plugin P007, setting b; setting
+a is always the plugin's defaults). The private catalogue that maps a label
+to its bundle, effect class and settings is `$PLUGPRINT_DATA/private/catalogue.json`.
+
+```sh
+plugprint catalogue add <bundle> --category "tape"         # prints the new id
+plugprint catalogue setting P007-b --set "Drive=6 dB" --note "warm"
+plugprint run plugin:P007-b                                 # no --bundle needed
+plugprint catalogue check
+```
+
+`catalogue add` puts the effect class name, vendor and bundle name on the
+local name denylist (`--name` adds others). Add the same names to the
+`PLUGPRINT_DENY_NAMES` secret so CI refuses them too. `catalogue check`
+confirms every name is on the denylist and that no file in the data root,
+outside `private/` and `privacy/`, mentions a catalogued name or bundle path.
+
 ## Release gate
 
 Before the repository or any release is made public, run

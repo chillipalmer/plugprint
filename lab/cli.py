@@ -20,7 +20,8 @@ _REF = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 
 
 def _plugin_args(p: argparse.ArgumentParser) -> None:
-    g = p.add_argument_group("plugin targets (plugin:NAME, where NAME is your own label)")
+    g = p.add_argument_group("plugin targets (plugin:NAME, where NAME is your own label or a catalogue "
+                             "label such as P001-b, whose bundle and settings come from the catalogue)")
     g.add_argument("--bundle", help="path to the plugin bundle; it is never written to records")
     g.add_argument("--class", dest="class_index", type=int, default=0,
                    help="effect class index (see 'plugprint plugin effects')")
@@ -28,6 +29,21 @@ def _plugin_args(p: argparse.ArgumentParser) -> None:
                    help="set a parameter to a value as the plugin displays it, such as 'Band 1 Gain=3.0'")
     g.add_argument("--set-value", dest="values", action="append", default=[], metavar="PARAM=0..1",
                    help="set a parameter by normalised value")
+
+
+def _from_catalogue(args, ref: str) -> None:
+    """Fill in the bundle, class and settings of a catalogue label (P001-b)
+    when the command line gives no bundle."""
+    from . import catalogue
+    if getattr(args, "bundle", None) or not catalogue.is_label(ref):
+        return
+    try:
+        c = catalogue.resolve(ref)
+    except catalogue.CatalogueError as e:
+        raise SystemExit(str(e)) from None
+    args.bundle, args.class_index = c["bundle"], c["class_index"]
+    if hasattr(args, "texts") and not (args.texts or args.values):
+        args.texts, args.values = c["texts"], c["values"]
 
 
 def _backend(args):
@@ -42,6 +58,7 @@ def _backend(args):
 
     from .render.base import TargetRef
     from .render.plugin_backend import PluginBackend, list_effects, resolve_settings
+    _from_catalogue(args, ref)
     if not args.bundle:
         raise SystemExit("plugin targets need --bundle")
     if not _REF.match(ref):
@@ -85,6 +102,7 @@ def _stored_backend(args):
 
     from .render.base import TargetRef
     from .render.plugin_backend import PluginBackend
+    _from_catalogue(args, ref)
     if not args.bundle:
         raise SystemExit("plugin targets need --bundle")
     path = records.data_root() / "targets" / f"{ref}.json"
@@ -193,6 +211,38 @@ def print_report(rep: dict) -> None:
         print(f"  suggested capture mode: {v['suggested_mode']}")
 
 
+def _catalogue(args) -> int:
+    from . import catalogue
+    try:
+        if args.action == "add":
+            pid = catalogue.add(args.bundle, args.category, args.class_index, args.names)
+            print(pid)
+        elif args.action == "setting":
+            c = catalogue.resolve(args.label.split("-")[0] + "-a")
+            from .render.plugin_backend import resolve_settings
+            _, shown = resolve_settings(c["bundle"], c["class_index"], args.texts, args.values)
+            catalogue.set_setting(args.label, args.texts, args.values, args.note)
+            keys = {k.partition("=")[0] for k in args.texts + args.values}
+            from .render.plugin_backend import find_param
+            for k in sorted(keys):
+                q = find_param(shown, k)
+                print(f"  {q['title']}: {q.get('display')}", file=sys.stderr)
+        elif args.action == "list":
+            for pid, e in sorted(catalogue.load()["entries"].items()):
+                print(f"{pid}  {e['category']:24} {' / '.join(e['names'])}")
+                for letter, st in sorted(e["settings"].items()):
+                    print(f"      {letter}: {st.get('note') or ''}  {' '.join(st['texts'] + st['values'])}")
+        else:
+            problems = catalogue.check()
+            for p in problems:
+                print(p)
+            print("catalogue check: " + ("ok" if not problems else f"{len(problems)} problems"))
+            return 1 if problems else 0
+    except catalogue.CatalogueError as e:
+        raise SystemExit(str(e)) from None
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="plugprint", description="Measure, clone and validate audio effects.")
     ap.add_argument("-q", "--quiet", action="store_true")
@@ -266,6 +316,22 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("what", choices=["effects", "params"])
     p.add_argument("bundle")
     p.add_argument("--class", dest="class_index", type=int, default=0)
+
+    p = sub.add_parser("catalogue", help="the private catalogue of real plugins under anonymous ids")
+    csub = p.add_subparsers(dest="action", required=True)
+    q = csub.add_parser("add", help="catalogue an effect class; prints its new id")
+    q.add_argument("bundle")
+    q.add_argument("--category", required=True, help="plain words such as 'tape' or 'optical compressor'")
+    q.add_argument("--class", dest="class_index", type=int, default=0)
+    q.add_argument("--name", dest="names", action="append", default=[],
+                   help="another name to keep out of the repository (product family, short name)")
+    q = csub.add_parser("setting", help="store the settings of a label such as P001-b")
+    q.add_argument("label")
+    q.add_argument("--set", dest="texts", action="append", default=[], metavar="PARAM=TEXT")
+    q.add_argument("--set-value", dest="values", action="append", default=[], metavar="PARAM=0..1")
+    q.add_argument("--note", default="")
+    csub.add_parser("list", help="show the catalogue (private: do not paste it anywhere public)")
+    csub.add_parser("check", help="names on the denylist, and no name or bundle path in any record")
 
     p = sub.add_parser("pack", help="write a capture and everything it needs into one file")
     p.add_argument("capture")
@@ -361,6 +427,8 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"{q['id']:>10}  {q['title']:32} {q.get('display') or '':>14} {q['units']:6} {kind}")
             finally:
                 inst.close()
+    elif args.cmd == "catalogue":
+        return _catalogue(args)
     elif args.cmd == "pack":
         from .transfer import pack
         print(pack(args.capture, args.destination))

@@ -35,7 +35,11 @@ plugprint report <report-id>
 plugprint export <model-id> <directory>
 plugprint render plugin:<label> in.wav out.wav --bundle <path>   # a file through a target
 plugprint render model:<model-id> in.wav out.wav                 # the same file through a clone
+plugprint catalogue add <bundle> --category "clean eq"           # a real plugin under an anonymous id
 ```
+
+Real plugins are named by anonymous catalogue labels such as `plugin:P001-b`;
+see docs/privacy.md.
 
 To check a clone by ear, render the same clips through the target and the
 clone, list the pairs in a JSON file and run `python3 tools/abx.py pairs.json

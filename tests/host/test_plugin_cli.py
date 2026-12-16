@@ -54,3 +54,19 @@ def test_capture_moves_between_data_roots(tmp_path, monkeypatch, capsys):
     assert cli.main(["-q", "validate", cap_id, model_id]) == 0
     assert "st04: PASS" in capsys.readouterr().out
     assert records.data_root() == b.resolve()
+
+
+def test_catalogue_label_measures_without_a_bundle(isolated_data_root, capsys):
+    from lab import catalogue
+    assert cli.main(["catalogue", "add", str(BUNDLE), "--class", "0", "--category", "clean eq"]) == 0
+    pid = capsys.readouterr().out.strip()
+    assert pid == "P001"
+    assert cli.main(["catalogue", "setting", f"{pid}-b", "--set", "Trim=0.75", "--note", "trim up"]) == 0
+    assert cli.main(["-q", "measure", f"plugin:{pid}-b", "--preset", "quick"]) == 0
+    settings = json.loads((isolated_data_root / "targets" / f"{pid}-b.json").read_text())
+    assert settings["params"] == {"0": pytest.approx(0.75)}
+    assert "Selftest B04" in (isolated_data_root / "privacy" / "names.txt").read_text()
+    assert catalogue.check() == []
+    capsys.readouterr()
+    assert cli.main(["catalogue", "check"]) == 0
+    assert "catalogue check: ok" in capsys.readouterr().out

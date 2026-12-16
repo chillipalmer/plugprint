@@ -410,18 +410,41 @@ def lookahead_check(runner: Runner, m: Measurement, cfg: MeasureConfig) -> dict:
     return {"lead_samples": lead, "quiet_amplitude": amp, "fit_deviation": fit_dev, "reliable": True}
 
 
+QUIET_REFERENCE_DB = 40.0     # a render's null is never taken against less than the loudest render minus this
+
+
 def repeat_floor(runner: Runner) -> float:
     """Re-render every measurement signal from fresh instances; the worst null
-    between repeats is the repeatability floor (-inf when bit-identical)."""
+    between repeats is the repeatability floor (-inf when bit-identical).
+
+    Each null is relative to the larger of that render's own RMS and the
+    loudest measurement render's RMS less QUIET_REFERENCE_DB. A target that
+    adds a faint, freshly seeded noise floor (dither, a clock-seeded noise
+    source) otherwise reads as wholly random on its renders of silence and
+    very quiet tones, where that floor is all there is to compare."""
     cfg = runner.cfg
+    loudest = max((_rms(e["output"]) for e in runner.log), default=0.0)
+    least = loudest * 10 ** (-QUIET_REFERENCE_DB / 20)
     worst = -math.inf
     for _ in range(cfg.repeats - 1):
         for entry in runner.log:
             again = render(runner.backend, entry["input"], sample_rate=entry["fs"], block_size=entry["block"],
                            tail=entry["tail"]).output
-            if not np.array_equal(again, entry["output"]):
-                worst = max(worst, A.null_db(entry["output"], again))
+            if np.array_equal(again, entry["output"]):
+                continue
+            n = min(len(again), len(entry["output"]))
+            diff = _rms(entry["output"][:n].astype(np.float64) - again[:n])
+            ref = max(_rms(entry["output"][:n]), least)
+            if ref == 0.0:
+                return 0.0
+            if diff > 0:
+                worst = max(worst, 20 * math.log10(diff / ref))
     return worst
+
+
+def _rms(x: np.ndarray) -> float:
+    x = np.asarray(x, np.float64)
+    return math.sqrt(float(np.mean(x ** 2))) if len(x) else 0.0
 
 
 def history_check(y_quiet: np.ndarray, y_loud: np.ndarray, fs: int, start: int, probe: int) -> dict:

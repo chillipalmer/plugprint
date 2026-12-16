@@ -118,6 +118,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--preset", choices=["full", "quick"], default="full")
     ap.add_argument("--retry-failed", action="store_true")
     ap.add_argument("--only", nargs="+", default=None, metavar="LABEL")
+    ap.add_argument("--again", action="store_true",
+                    help="run the chosen labels even if they already have a report (use with --only)")
     ap.add_argument("--dry-run", action="store_true", help="list what would run")
     args = ap.parse_args(argv)
 
@@ -128,7 +130,9 @@ def main(argv: list[str] | None = None) -> int:
     todo = []
     for lb in labels:
         st = state["runs"].get(lb, {}).get("status")
-        if st == "done" or (st and not args.retry_failed):
+        if args.again and args.only:
+            pass
+        elif st == "done" or (st and not args.retry_failed):
             continue
         todo.append(lb)
     print(f"sweep: {len(labels)} labels, {len(labels) - len(todo)} already run, {len(todo)} to run", flush=True)

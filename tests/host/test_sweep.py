@@ -34,6 +34,8 @@ def test_sweep_runs_records_failures_and_resumes(tmp_path, capsys):
     assert "2 already run, 0 to run" in capsys.readouterr().out
     assert sweep.main([str(plan), "--dry-run", "--retry-failed"]) == 0
     assert capsys.readouterr().out.strip().endswith(f"{bad}-b")
+    assert sweep.main([str(plan), "--dry-run", "--again", "--only", f"{good}-a"]) == 0
+    assert capsys.readouterr().out.strip().endswith(f"{good}-a")
     # the report: anonymous summary without names, private report with them
     from lab import cli
     assert cli.main(["sweep-report"]) == 0

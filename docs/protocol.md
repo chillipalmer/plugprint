@@ -45,7 +45,11 @@ different experiment, recorded as such.
    predicts the aligned output, and the lead is how many samples before the
    step the output leaves that prediction by more than about 0.5 dB.
 8. **Repeatability floor**: every signal above is rendered again from fresh
-   instances; the worst null between repeats is the floor.
+   instances; the worst null between repeats is the floor. Each null is taken
+   against the larger of that render's RMS and the loudest render's RMS less
+   40 dB, so a faint noise floor seeded afresh per instance (dither, a
+   clock-seeded noise source) is not read as randomness on the renders of
+   silence and very quiet tones, where it is all there is to compare.
 9. **Rate, block and time checks**: repeat sweeps and tones at 96 kHz and at a
    64-sample block, and repeat a noise burst at a 0.37 s offset.
 10. **Dataset**: train, dev and test segments, each after 1 s of warm-up.

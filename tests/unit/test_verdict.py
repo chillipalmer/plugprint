@@ -39,7 +39,10 @@ def test_profile_verdicts_name_the_property():
     assert profile_verdict(BASE) is None
     assert profile_verdict({**BASE, "deterministic": False})["failing_property"] == "stochastic"
     assert profile_verdict({**BASE, "time_invariant": False})["failing_property"] == "time_varying"
-    assert profile_verdict({**BASE, "memory_seconds": 3.0})["failing_property"] == "long_memory"
+    assert profile_verdict({**BASE, "memory": "short", "memory_seconds": 3.0})["failing_property"] == "long_memory"
+    # a level-dependent target's slow recovery is carried by its model's state
+    assert profile_verdict({**BASE, "memory": "long", "memory_seconds": 8.0}) is None
+    assert profile_verdict({**BASE, "memory": "long", "memory_seconds": 31.0})["failing_property"] == "long_memory"
     assert profile_verdict({**BASE, "block_size_dependent": True})["failing_property"] == "block_size_dependent"
 
 

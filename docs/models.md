@@ -171,7 +171,7 @@ thresholds and verdicts do not change.
 | fail | a core row fails while dev ESR is still improving or budget remains |
 | budget exhausted | a core row fails and the compute budget ran out |
 | inconclusive | a core row fails and every model family tried stopped improving (dev ESR better by under 10% over three rounds, or every round used); a richer family may still succeed |
-| unmodellable | the profile rules out snapshot mode: stochastic, time-varying, memory over 2 s, or block-size dependent |
+| unmodellable | the profile rules out snapshot mode: stochastic, time-varying, memory over 2 s (30 s for level-dependent targets), or block-size dependent |
 
 The compute budget is a hard limit, give or take one round. No round starts
 with less than a minute left or when the last round's duration would

@@ -98,8 +98,8 @@ def compare(target: Measurement, clone: Measurement, profile: dict, family: str,
                             f"target reports {target.reported_latency}"))
 
     # Harmonics, THD and DC from the stepped sines.
-    h_db = h_deg = thd = dc = 0.0
-    fail_h, fail_thd, fail_dc = [], [], []
+    h_db = h_deg = thd = dc = added = 0.0
+    fail_h, fail_thd, fail_dc, fail_add = [], [], [], []
     for key, tr in target.tones.items():
         cr = clone.tones.get(key)
         if cr is None:
@@ -117,8 +117,14 @@ def compare(target: Measurement, clone: Measurement, profile: dict, family: str,
             if m - 1 >= len(th) or np.isnan(th[m - 1]) or f * m > t["max_frequency_hz"]:
                 continue
             if A.db(abs(th[m - 1])) - A.db(fund) < t["harmonic_floor_dbc"]:
+                # The target has no such harmonic: the clone must not add one.
+                if m - 1 < len(ch) and not np.isnan(ch[m - 1]):
+                    over = float(A.db(abs(ch[m - 1])) - A.db(fund)) - t["harmonic_floor_dbc"]
+                    added = max(added, over)
+                    if over > t["added_harmonic_db"]:
+                        fail_add.append(key)
                 continue
-            e_db = abs(float(A.db(abs(ch[m - 1])) - A.db(abs(th[m - 1]))))
+            e_db = min(abs(float(A.db(abs(ch[m - 1])) - A.db(abs(th[m - 1])))), t["harmonic_gap_cap_db"])
             e_deg = abs(float(np.degrees(np.angle(ch[m - 1] / th[m - 1]))))
             h_db, h_deg = max(h_db, e_db), max(h_deg, e_deg)
             if e_db > t["harmonic_db"] or e_deg > t["harmonic_deg"]:
@@ -131,6 +137,10 @@ def compare(target: Measurement, clone: Measurement, profile: dict, family: str,
     rows.append(_check("harmonics_db", h_db, t["harmonic_db"], not fail_h, applicable=nonlinear,
                        note=f"H2-H5 above {t['harmonic_floor_dbc']:.0f} dBc; phase limit {t['harmonic_deg']} deg, "
                             f"worst {h_deg:.2f} deg", failing=fail_h))
+    rows.append(_check("added_harmonics_db", max(added, 0.0), t["added_harmonic_db"], not fail_add,
+                       applicable=nonlinear,
+                       note=f"clone harmonics above {t['harmonic_floor_dbc']:.0f} dBc where the target's are below it, "
+                            "in dB over that floor", failing=fail_add))
     rows.append(_check("thd_db", thd, t["thd_db"], not fail_thd, applicable=nonlinear,
                        failing=fail_thd))
     rows.append(_check("dc_offset_fs", dc, t["dc_fs"], not fail_dc, failing=fail_dc))

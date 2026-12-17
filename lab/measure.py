@@ -40,7 +40,7 @@ class MeasureConfig:
     imd_levels: tuple = (-18.0, -6.0, 0.0)
     dyn_freq: float = 1000.0
     dyn_segment_s: float = 1.0
-    history_probe_s: float = 2.5
+    history_probe_s: float = 8.0
     repeats: int = 3
     alt_sample_rate: int = 96000
     alt_block_size: int = 64
@@ -327,20 +327,35 @@ def measure(backend: RenderBackend, cfg: MeasureConfig | None = None, *, store_a
 
     say("lookahead")
     m.checks["lookahead"] = lookahead_check(runner, m, cfg)
+    if m.headroom_ok and not m.checks["lookahead"].get("lead_samples"):
+        # A limiter whose ceiling sits at full scale barely acts on a 0 dBFS
+        # step; try once more with the step 6 dB over.
+        loud = lookahead_check(runner, m, cfg, step_dbfs=6.0)
+        if loud.get("lead_samples"):
+            m.checks["lookahead"] = {**loud, "step_dbfs": 6.0}
 
     say("history and time invariance")
     probe = int(cfg.history_probe_s * fs)
-    quiet = generate("hist_quiet", "level_steps", {"freq": 1000.0, "levels_dbfs": [-200.0, -18.0],
-                                                   "segment_s": 1.0})
-    loud = generate("hist_loud", "level_steps", {"freq": 1000.0, "levels_dbfs": [0.0, -18.0], "segment_s": 1.0})
-    for s in (quiet, loud):
-        s.samples = np.concatenate([s.samples, generate("p", "sine", {"freq": 1000.0, "samples": probe - fs,
-                                                                      "peak_dbfs": -18.0,
-                                                                      "phase": 2 * math.pi * 1000.0 * 2})
-                                    .samples]).astype(np.float32)
-    yq = runner.run(quiet, tail=latency, purpose="history")
-    yl = runner.run(loud, tail=latency, purpose="history")
-    m.checks["history"] = history_check(yq, yl, fs, fs + latency, probe)
+    def history(loud_dbfs: float) -> dict:
+        quiet = generate("hist_quiet", "level_steps", {"freq": 1000.0, "levels_dbfs": [-200.0, -18.0],
+                                                       "segment_s": 1.0})
+        loud = generate("hist_loud", "level_steps", {"freq": 1000.0, "levels_dbfs": [loud_dbfs, -18.0],
+                                                     "segment_s": 1.0})
+        for s in (quiet, loud):
+            s.samples = np.concatenate([s.samples, generate("p", "sine", {"freq": 1000.0, "samples": probe - fs,
+                                                                          "peak_dbfs": -18.0,
+                                                                          "phase": 2 * math.pi * 1000.0 * 2})
+                                        .samples]).astype(np.float32)
+        yq = runner.run(quiet, tail=latency, purpose="history")
+        yl = runner.run(loud, tail=latency, purpose="history")
+        return history_check(yq, yl, fs, fs + latency, probe)
+
+    m.checks["history"] = history(0.0)
+    if m.headroom_ok and m.checks["history"]["after_guard_db"] <= HISTORY_RETRY_DB:
+        # As with the lookahead step: a full-scale ceiling needs a passage over it.
+        over = history(6.0)
+        if over["after_guard_db"] > m.checks["history"]["after_guard_db"]:
+            m.checks["history"] = {**over, "loud_dbfs": 6.0}
 
     ti = generate("ti_noise", "pink_noise", {"seconds": 2.0, "peak_dbfs": -12.0}, seed=11)
     off = int(0.37 * fs)
@@ -375,7 +390,10 @@ LOOKAHEAD_TAPS = 32
 LOOKAHEAD_DEV = 0.06      # about 0.5 dB of the quiet tone's amplitude
 
 
-def lookahead_check(runner: Runner, m: Measurement, cfg: MeasureConfig) -> dict:
+HISTORY_RETRY_DB = -40.0    # a history difference below this after the guard is retried 6 dB louder
+
+
+def lookahead_check(runner: Runner, m: Measurement, cfg: MeasureConfig, step_dbfs: float = 0.0) -> dict:
     """How many samples before a loud step the output already departs from
     the quiet tone (after alignment): gain moving before its cause, as a
     lookahead limiter's does.
@@ -387,7 +405,7 @@ def lookahead_check(runner: Runner, m: Measurement, cfg: MeasureConfig) -> dict:
     fs = cfg.sample_rate
     seg = int(LOOKAHEAD_SEGMENT_S * fs)
     sig = generate("lookahead_step", "level_steps",
-                   {"freq": cfg.dyn_freq, "levels_dbfs": [-30.0, -30.0, 0.0], "segment_s": LOOKAHEAD_SEGMENT_S})
+                   {"freq": cfg.dyn_freq, "levels_dbfs": [-30.0, -30.0, step_dbfs], "segment_s": LOOKAHEAD_SEGMENT_S})
     align = m.align
     y = runner.run(sig, tail=align, purpose="lookahead")[align:align + len(sig.samples)].astype(np.float64)
     x = sig.samples.astype(np.float64)

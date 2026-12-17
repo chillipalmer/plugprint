@@ -44,6 +44,8 @@ class WHConfig:
     time_limit_s: float = float("inf")
     #: move spline knots towards the curve's bends after each linear solve
     adapt_knots: bool = True
+    #: odd curves only (f(-u) = -f(u)): no even harmonics, for targets that make none
+    symmetric: bool = False
 
 
 # Curve range relative to the largest value seen in training; beyond it the
@@ -104,7 +106,24 @@ def _greville(n: int, unit) -> np.ndarray:
     return np.array([t[j + 1:j + 4].mean() for j in range(n)])
 
 
-def _solve_coefs(branches, data, spec, ridge=1e-10, smooth=1e-9, unsupported=1e-2):
+def _odd_map(n: int) -> np.ndarray:
+    """n x (n // 2) matrix taking free coefficients to an odd curve's
+    coefficients (c_j = -c_{n-1-j}, a middle one zero) on symmetric knots."""
+    M = np.zeros((n, n // 2))
+    for j in range(n // 2):
+        M[j, j], M[n - 1 - j, j] = -1.0, 1.0
+    return M
+
+
+def symmetric_unit(unit: np.ndarray | None, n_coef: int) -> np.ndarray:
+    """The nearest knot layout that is symmetric about zero."""
+    u = dsp.warped_unit_knots(n_coef) if unit is None else np.asarray(unit, np.float64)
+    out = 0.5 * (u - u[::-1])
+    out[0], out[-1] = -1.0, 1.0
+    return out
+
+
+def _solve_coefs(branches, data, spec, ridge=1e-10, smooth=1e-9, unsupported=1e-2, symmetric=False):
     k = sum(len(b.coef) for b in branches)
     G = np.zeros((k, k))
     g = np.zeros(k)
@@ -149,7 +168,11 @@ def _solve_coefs(branches, data, spec, ridge=1e-10, smooth=1e-9, unsupported=1e-
             G[i:i + n, i:i + n] += w * scale * np.outer(d, d)
         i += n
     G[np.diag_indices(k)] += ridge * scale
-    c = linalg.solve(G, g, assume_a="pos")
+    if symmetric:
+        M = linalg.block_diag(*[_odd_map(len(br.coef)) for br in branches])
+        c = M @ linalg.solve(M.T @ G @ M, M.T @ g, assume_a="pos")
+    else:
+        c = linalg.solve(G, g, assume_a="pos")
     i = 0
     for br in branches:
         br.coef = c[i:i + len(br.coef)]
@@ -374,11 +397,13 @@ def fit_wh(train_pairs, sample_rate: int, cfg: WHConfig, progress=None, linear_i
         # round cuts the error several-fold until the pre filter limits it.
         for br in branches:
             _normalise(br)
+            if cfg.symmetric:
+                br.unit = symmetric_unit(br.unit, len(br.coef))
         set_ranges(branches)
-        _solve_coefs(branches, data, spec)
+        _solve_coefs(branches, data, spec, symmetric=cfg.symmetric)
         for _ in range(alternations):
             _solve_post(branches, data, spec, cfg.b_taps, zero_dc=cfg.zero_dc)
-            _solve_coefs(branches, data, spec)
+            _solve_coefs(branches, data, spec, symmetric=cfg.symmetric)
         if cfg.zero_dc:
             # Zero-DC post filters make a constant curve offset unobservable;
             # pin curve(0) = 0 so the clone does not start with a DC step.
@@ -451,7 +476,7 @@ def fit_wh(train_pairs, sample_rate: int, cfg: WHConfig, progress=None, linear_i
     if start is not None:
         branches = [_Branch(br["a"].copy(), br["coef"].copy(), br["r"], br["b"].copy(),
                             None if br["knots"] is None else br["knots"].copy()) for br in start.branches]
-        _solve_coefs(branches, data, spec)
+        _solve_coefs(branches, data, spec, symmetric=cfg.symmetric)
         loss = _loss_and_grad_a(branches, data, spec)[0]
         say(f"wh warm start: train ESR {loss:.3e}")
         best_start = (loss, branches)

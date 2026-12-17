@@ -45,9 +45,12 @@ def profile_verdict(profile: dict) -> dict | None:
                             f"(null {ev.get('time_invariance_null_db', 0):.1f} dB)"],
                 "evidence": {"time_invariance_null_db": ev.get("time_invariance_null_db")},
                 "suggested_mode": "modulation capture"}
-    if profile["memory_seconds"] > VERDICT["max_memory_s"]:
+    # Level-dependent targets (compressors) recover over seconds, but their
+    # models carry that state; only fixed-filter models need a short memory.
+    limit = VERDICT["max_dynamic_memory_s"] if profile.get("memory") == "long" else VERDICT["max_memory_s"]
+    if profile["memory_seconds"] > limit:
         return {"outcome": "unmodellable", "failing_property": "long_memory",
-                "reasons": [f"memory of {profile['memory_seconds']:.2f} s exceeds {VERDICT['max_memory_s']} s"],
+                "reasons": [f"memory of {profile['memory_seconds']:.2f} s exceeds {limit:g} s"],
                 "evidence": {"memory_seconds": profile["memory_seconds"]},
                 "suggested_mode": "dynamic capture"}
     if profile["block_size_dependent"]:

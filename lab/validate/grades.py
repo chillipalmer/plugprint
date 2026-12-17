@@ -36,8 +36,8 @@ FLOOR_FACTOR = 4.0
 NEEDS_LISTENING = ("reference", "transparent")
 #: an aspect row's error, as a fraction of its pass limit, allowed per grade
 ASPECT_SCALE = {"reference": 0.25, "transparent": 0.5, "close": 1.0, "functional": 2.0}
-ASPECT_ROWS = ("magnitude_error_db", "phase_error_deg", "harmonics_db", "thd_db", "intermodulation_db",
-               "transfer_curve_fs", "dynamics_timing_rel")
+ASPECT_ROWS = ("magnitude_error_db", "phase_error_deg", "harmonics_db", "added_harmonics_db", "thd_db",
+               "intermodulation_db", "transfer_curve_fs", "dynamics_timing_rel")
 PRECISION_DB = (60.0, 80.0, 100.0)
 
 _ORDER = [n for n, _ in GRADES]

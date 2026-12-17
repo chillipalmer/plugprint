@@ -69,8 +69,9 @@ cannot be modelled:
   real-time mode and other block sizes sound different, but other sample
   rates are not yet compared
 - behaviour that changes between identical renders (noise, drift,
-  modulation) or whose memory is longer than 2 s is reported as
-  unmodellable in snapshot mode rather than modelled
+  modulation) is reported as unmodellable in snapshot mode rather than
+  modelled, and so is memory longer than 2 s, except for level-dependent
+  targets such as compressors, whose models carry their own state (up to 30 s)
 - grades are numeric; transparent and reference also need a blind listening
   record (docs/models.md)
 

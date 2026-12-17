@@ -121,7 +121,14 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--again", action="store_true",
                     help="run the chosen labels even if they already have a report (use with --only)")
     ap.add_argument("--dry-run", action="store_true", help="list what would run")
+    ap.add_argument("--without-neural", action="store_true",
+                    help="run even though the recurrent model family is not installed")
     args = ap.parse_args(argv)
+    from lab.fit import recurrent
+    if not (recurrent.available() or args.without_neural or args.dry_run):
+        raise SystemExit("the recurrent model family is not installed (pip install -e '.[neural]'), so "
+                         "dynamic targets would stop after the level-dependent rounds; install it or pass "
+                         "--without-neural")
 
     labels = read_plan(args.plan)
     if args.only:

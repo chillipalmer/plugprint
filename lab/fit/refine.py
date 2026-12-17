@@ -131,7 +131,7 @@ def schedule(profile: dict, fs: int, quick: bool = False, zero_dc: bool = False,
         WHConfig(branches=2, coefs=64, a_taps=128, b_taps=min(b, 2048), fit_seconds=2 * secs,
                  iterations=2 * iters, seed=3, init="wiener"),
     ]
-    return [("wiener_hammerstein", replace(r, zero_dc=zero_dc)) for r in rounds]
+    return [("wiener_hammerstein", replace(r, zero_dc=zero_dc, symmetric=symmetric)) for r in rounds]
 
 
 def _latency(family: str, cfg, fs: int) -> int:

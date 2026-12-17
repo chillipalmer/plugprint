@@ -22,7 +22,7 @@ def test_sweep_runs_records_failures_and_resumes(tmp_path, capsys):
     catalogue.set_setting(f"{bad}-b", values=["Fault=0.333"], note="crashes")
     plan = tmp_path / "plan.txt"
     plan.write_text(f"# pilot\n{bad}-b\n{good}-a\n")
-    assert sweep.main([str(plan), "--preset", "quick", "--budget", "120"]) == 0
+    assert sweep.main([str(plan), "--preset", "quick", "--budget", "120", "--without-neural"]) == 0
     runs = json.loads((records.data_root() / "sweep" / "state.json").read_text())["runs"]
     assert runs[f"{bad}-b"]["status"] == "failed"
     assert str(BUNDLE) not in json.dumps(runs)

@@ -9,6 +9,8 @@ CLONE = {
     "harmonic_db": 1.0,
     "harmonic_deg": 10.0,
     "harmonic_max_order": 5,
+    "harmonic_gap_cap_db": 60.0,    # a larger gap is reported as this (a harmonic one side lacks)
+    "added_harmonic_db": 6.0,       # clone harmonic this far above the floor where the target's is below it
     "thd_db": 1.0,
     "imd_floor_dbc": -80.0,
     "imd_db": 2.0,
@@ -35,7 +37,8 @@ CLONE = {
 
 VERDICT = {
     "stochastic_null_db": -60.0,
-    "max_memory_s": 2.0,
+    "max_memory_s": 2.0,            # fixed-filter models (linear, static, short memory)
+    "max_dynamic_memory_s": 30.0,   # level-dependent targets: their models carry the state
     "stall_improvement": 0.10,
     "stall_rounds": 3,
 }

@@ -351,8 +351,11 @@ def measure(backend: RenderBackend, cfg: MeasureConfig | None = None, *, store_a
         return history_check(yq, yl, fs, fs + latency, probe)
 
     m.checks["history"] = history(0.0)
-    if m.headroom_ok and m.checks["history"]["after_guard_db"] <= HISTORY_RETRY_DB:
-        # As with the lookahead step: a full-scale ceiling needs a passage over it.
+    if m.checks["lookahead"].get("step_dbfs") and m.checks["history"]["after_guard_db"] <= HISTORY_RETRY_DB:
+        # Only a target that showed its lookahead over full scale (a limiter
+        # with its ceiling at 0 dBFS) gets the louder history passage: other
+        # targets driven past full scale can show a recovery (a saturating
+        # stage's bias) that no setting a user plays at would reach.
         over = history(6.0)
         if over["after_guard_db"] > m.checks["history"]["after_guard_db"]:
             m.checks["history"] = {**over, "loud_dbfs": 6.0}
@@ -446,6 +449,10 @@ def repeat_floor(runner: Runner) -> float:
     worst = -math.inf
     for _ in range(cfg.repeats - 1):
         for entry in runner.log:
+            if entry["purpose"] == "history":
+                # Long probes, and their history is what they measure; the
+                # other signals cover repeatability.
+                continue
             again = render(runner.backend, entry["input"], sample_rate=entry["fs"], block_size=entry["block"],
                            tail=entry["tail"]).output
             if np.array_equal(again, entry["output"]):

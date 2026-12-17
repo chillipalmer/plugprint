@@ -45,8 +45,9 @@ different experiment, recorded as such.
    predicts the aligned output, and the lead is how many samples before the
    step the output leaves that prediction by more than about 0.5 dB. The
    history probe lasts 8 s (2.5 s in the quick preset). When the target has
-   headroom and either check finds nothing, it is repeated 6 dB over full
-   scale, so a limiter whose ceiling sits at 0 dBFS is pushed into limiting.
+   headroom and the lookahead step finds nothing, it is repeated 6 dB over
+   full scale; if that shows a lookahead (a limiter whose ceiling sits at
+   0 dBFS), the history probe is repeated the same way.
 8. **Repeatability floor**: every signal above is rendered again from fresh
    instances; the worst null between repeats is the floor. Each null is taken
    against the larger of that render's RMS and the loudest render's RMS less

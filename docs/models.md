@@ -8,7 +8,7 @@
 | Wiener-Hammerstein | nonlinear, static or short memory | per branch: FIR, cubic spline curve at 16x oversampling, FIR; one or two branches |
 | Level-dependent curve | nonlinear with long memory | peak or RMS level detector with attack and release, then a cubic spline surface F(x, level) = x * S(x, level) + D(level); optionally 16x oversampled |
 | Lookahead gain | long memory, and gain moves before the step that causes it | peak level over a window, a spline static gain in level, attack and release smoothing of the gain itself, applied to the input delayed by the lookahead |
-| Recurrent | long memory (tried first when installed) | GRU cell with a linear readout and a direct gain; trains on a CUDA GPU when there is one, else the CPU; `PLUGPRINT_TORCH_DEVICE` = auto, cpu, cuda or mps (Apple silicon's GPU is slower than its CPU on this model, so only on request) |
+| Recurrent | long memory (after one curve round, when installed) | GRU cell with a linear readout and a direct gain; trains on a CUDA GPU when there is one, else the CPU; `PLUGPRINT_TORCH_DEVICE` = auto, cpu, cuda or mps (Apple silicon's GPU is slower than its CPU on this model, so only on request) |
 
 The 16x oversampler is four linear-phase half-band stages with at least 120 dB
 stop-band and an exact integer latency (71 samples at 48 kHz). The
@@ -34,9 +34,11 @@ misses the threshold with margin. When the history difference is within
 10 dB of the long-memory line (`memory_borderline`), both kinds are
 scheduled: two static rounds before the level-dependent ones for a target
 classed long, the level-dependent ones after the static ones otherwise. For level-dependent (long-memory) targets
-the recurrent family, when installed, runs first and may use up to 80% of
-the compute budget (one round in the full preset, two in quick); the
-level-dependent curve families follow.
+one level-dependent curve round runs first (cheap, and enough for a plain
+compressor or limiter), then one lookahead gain round when a lookahead was
+measured, then the recurrent family when installed, which may use up to 80%
+of the compute budget (one round in the full preset, two in quick), then the
+remaining rounds.
 
 Wiener-Hammerstein starts come from the quietest measured sweep: at -48 dBFS
 the target is nearly linear, so a rational fit recovers the poles and zeros
@@ -69,8 +71,8 @@ so a hard knee fits without ringing either side of it.
 The measurement steps a -30 dBFS tone to 0 dBFS and records how many
 samples before the step the aligned output already departs from the quiet
 tone (`checks.lookahead`). Eight samples or more is reported as the
-profile's `lookahead_samples`, and the lookahead gain family is tried after
-the first level-dependent curve round. Shorter leads come from linear-phase filters
+profile's `lookahead_samples`, and one lookahead gain round is tried after
+the first level-dependent curve round, a second after the recurrent round. Shorter leads come from linear-phase filters
 ringing ahead of a loud step's harmonics, or a fast compressor's onset. The family runs at the base rate,
 as lookahead limiters usually do. Its fit scores each lookahead and peak
 window by the exact least-squares static gain, then searches attack and

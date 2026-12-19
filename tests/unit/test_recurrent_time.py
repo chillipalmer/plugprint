@@ -11,12 +11,12 @@ from lab.fit import refine
 LONG = {"linear": False, "memory": "long", "memory_seconds": 1.0, "lookahead_samples": 0}
 
 
-def test_recurrent_runs_first_for_long_memory(monkeypatch):
+def test_recurrent_runs_after_one_curve_round_for_long_memory(monkeypatch):
     monkeypatch.setattr(rec, "available", lambda: True)
     families = [f for f, _ in refine.schedule(LONG, 48000)]
-    assert families[0] == "recurrent" and families.count("recurrent") == 1
-    assert "dynamic_curve" in families[1:]
-    assert [f for f, _ in refine.schedule(LONG, 48000, quick=True)][:2] == ["recurrent", "recurrent"]
+    assert families[:2] == ["dynamic_curve", "recurrent"] and families.count("recurrent") == 1
+    assert "dynamic_curve" in families[2:]
+    assert [f for f, _ in refine.schedule(LONG, 48000, quick=True)][1:3] == ["recurrent", "recurrent"]
     # Full runs are bounded by time, not by a small step count.
     assert all(c.steps >= 20000 for f, c in refine.schedule(LONG, 48000) if f == "recurrent")
 
@@ -95,7 +95,7 @@ def test_recurrent_rounds_share_half_the_budget(isolated_data_root, monkeypatch)
     monkeypatch.setattr(refine, "fit_dynamic", fake_dyn)
     monkeypatch.setattr(refine, "fixed_filter", lambda m: None)
     refine.refine(cap, budget_s=1000.0, quick=True, resume=False)
-    assert order[:2] == ["recurrent", "recurrent"] and "dynamic_curve" in order
+    assert order[:3] == ["dynamic_curve", "recurrent", "recurrent"]
     share = 1000.0 * refine.RECURRENT_SHARE
     assert limits[0] == pytest.approx(share / 2, rel=0.05)      # two rounds
     # The first round finished at once, so the second may use the rest of the share.
@@ -105,7 +105,7 @@ def test_recurrent_rounds_share_half_the_budget(isolated_data_root, monkeypatch)
 def test_lookahead_targets_keep_the_recurrent_round(monkeypatch):
     monkeypatch.setattr(rec, "available", lambda: True)
     families = [f for f, _ in refine.schedule({**LONG, "lookahead_samples": 12}, 48000)]
-    assert families[:4] == ["recurrent", "dynamic_curve", "lookahead_gain", "lookahead_gain"]
+    assert families[:4] == ["dynamic_curve", "lookahead_gain", "recurrent", "lookahead_gain"]
 
 
 def test_borderline_memory_schedules_both_kinds(monkeypatch):

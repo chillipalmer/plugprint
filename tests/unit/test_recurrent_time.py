@@ -155,3 +155,44 @@ def test_a_non_finite_round_is_discarded(isolated_data_root, monkeypatch):
     fit = refine.refine(cap, budget_s=1000.0, quick=True, resume=False, progress=seen.append)
     assert any("not finite" in s for s in seen)
     assert np.isfinite(fit.history).all() and fit.model.skip[0] == 1.0
+
+
+def test_a_family_too_slow_for_the_rest_is_skipped_not_the_fit(isolated_data_root, monkeypatch):
+    """A second static round that would overrun is skipped; the recurrent and
+    curve rounds after it still run in the time left."""
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    from lab.capture import run_capture
+    from lab.dataset import DatasetConfig
+    from lab.measure import MeasureConfig
+    from lab.render import open_backend
+    cfg = replace(DatasetConfig.preset("quick"), train_s=6.0, dev_s=3.0, test_s=3.0, diag_s=3.0)
+    cap = run_capture(open_backend("benchmark", "B12"), MeasureConfig.preset("quick"), cfg)
+    cap.record["profile"] = {**cap.record["profile"], "memory": "long", "memory_borderline": True}
+    now = [0.0]
+    order = []
+
+    def fake(family, cost, hidden=4):
+        def fit(*a, **k):
+            order.append(family)
+            now[0] += cost
+            m = _identity_rnn(hidden)
+            m.skip = np.array([0.5])       # never good enough to stop early
+            return m
+        return fit
+
+    monkeypatch.setattr(refine, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    monkeypatch.setattr(rec, "available", lambda: True)
+    monkeypatch.setattr(refine, "fit_wh", fake("wiener_hammerstein", 600.0))
+    monkeypatch.setattr(rec, "fit_recurrent", lambda train, fs, c, init=None, progress=None:
+                        fake("recurrent", 100.0, c.hidden)())
+    monkeypatch.setattr(refine, "fit_dynamic", fake("dynamic_curve", 50.0))
+    monkeypatch.setattr(refine, "fixed_filter", lambda m: None)
+    monkeypatch.setattr(refine.aliasing, "supports_variants", lambda m: False)
+    seen = []
+    fit = refine.refine(cap, budget_s=1000.0, quick=True, resume=False, progress=seen.append)
+    assert order[0] == "wiener_hammerstein" and order.count("wiener_hammerstein") == 1
+    assert "recurrent" in order and "dynamic_curve" in order
+    assert any("skipped" in s for s in seen)
+    assert fit.seconds <= 1000.0

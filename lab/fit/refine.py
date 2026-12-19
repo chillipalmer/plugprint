@@ -313,6 +313,7 @@ def refine(capture: Capture, budget_s: float = 7200.0, quick: bool = False, prog
     skip_family = state.get("skip_family") if state else None
     recurrent_s = float(state.get("recurrent_s", 0.0)) if state else 0.0
     family_times: dict = dict(state.get("family_times", {})) if state else {}
+    budget_skipped = False
     stall_from = int(state.get("stall_from", 0)) if state else 0
     for i, (family, cfg) in enumerate(rounds, 1):
         if state and state.get("finished"):
@@ -335,13 +336,17 @@ def refine(capture: Capture, budget_s: float = 7200.0, quick: bool = False, prog
         elapsed = time.monotonic() - t0
         left = budget_s - elapsed
         expect = family_times.get(family)
-        if best is not None and ((expect is not None and elapsed + expect > budget_s) or left < MIN_ROUND_S):
-            # The next round would likely overrun the compute budget. Only a
-            # round of the same family predicts it: a long first round of one
-            # family says nothing about a time-limited round of another.
+        if best is not None and left < MIN_ROUND_S:
             result.stop_reason = "compute budget used"
             result.budget_exhausted = best[0] > target
             break
+        if best is not None and expect is not None and elapsed + expect > budget_s:
+            # This family's last round would overrun what is left. Only a
+            # round of the same family predicts that: a later round of
+            # another family still starts, with what is left as its limit.
+            say(f"round {i}: {family} skipped (its last round took {expect:.0f} s, {left:.0f} s left)")
+            budget_skipped = True
+            continue
         round_start = time.monotonic()
         say(f"round {i}: {family} {cfg}")
         train, dev = split_pairs(_latency(family, cfg, fs))
@@ -440,10 +445,13 @@ def refine(capture: Capture, budget_s: float = 7200.0, quick: bool = False, prog
             result.budget_exhausted = True
             break
     else:
+        if budget_skipped and not result.stop_reason:
+            result.stop_reason = "compute budget used"
+            result.budget_exhausted = best is not None and best[0] > target
         result.stop_reason = result.stop_reason or "all refinement rounds used"
         # Every scheduled round ran and the threshold is still missed: the
         # families tried do not get there (as a stall), not a time limit.
-        result.stalled = best is not None and best[0] > target
+        result.stalled = not budget_skipped and best is not None and best[0] > target
     if best is None:
         raise RuntimeError("no refinement round produced a model with a finite dev ESR")
     if resume and not (state and state.get("finished")):

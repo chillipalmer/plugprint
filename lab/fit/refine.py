@@ -302,7 +302,7 @@ def refine(capture: Capture, budget_s: float = 7200.0, quick: bool = False, prog
                               "finished": finished, "stop_reason": result.stop_reason,
                               "budget_exhausted": result.budget_exhausted, "stalled": result.stalled,
                               "skip_family": skip_family, "stall_from": stall_from, "authentic": authentic,
-                              "recurrent_s": recurrent_s})
+                              "recurrent_s": recurrent_s, "family_times": family_times})
 
     authentic = state.get("authentic") if state else None
     if start is not None and aliasing.supports_variants(start):
@@ -312,6 +312,7 @@ def refine(capture: Capture, budget_s: float = 7200.0, quick: bool = False, prog
         _refit_authentic(rounds, authentic)
     skip_family = state.get("skip_family") if state else None
     recurrent_s = float(state.get("recurrent_s", 0.0)) if state else 0.0
+    family_times: dict = dict(state.get("family_times", {})) if state else {}
     stall_from = int(state.get("stall_from", 0)) if state else 0
     for i, (family, cfg) in enumerate(rounds, 1):
         if state and state.get("finished"):
@@ -333,8 +334,11 @@ def refine(capture: Capture, budget_s: float = 7200.0, quick: bool = False, prog
             continue
         elapsed = time.monotonic() - t0
         left = budget_s - elapsed
-        if best is not None and ((round_times and elapsed + round_times[-1] > budget_s) or left < MIN_ROUND_S):
-            # The next round would likely overrun the compute budget.
+        expect = family_times.get(family)
+        if best is not None and ((expect is not None and elapsed + expect > budget_s) or left < MIN_ROUND_S):
+            # The next round would likely overrun the compute budget. Only a
+            # round of the same family predicts it: a long first round of one
+            # family says nothing about a time-limited round of another.
             result.stop_reason = "compute budget used"
             result.budget_exhausted = best[0] > target
             break
@@ -397,8 +401,13 @@ def refine(capture: Capture, budget_s: float = 7200.0, quick: bool = False, prog
                     variant.clean = model       # later rounds start from the fitted parts
                     model, score = variant, v_score
         round_times.append(time.monotonic() - round_start)
+        family_times[family] = round_times[-1]
         if family == "recurrent":
             recurrent_s += round_times[-1]
+        if not np.isfinite(score):
+            # A diverged fit is a failed round, never the best one.
+            say(f"round {i}: dev ESR is not finite; round discarded")
+            continue
         say(f"round {i}: dev ESR {score:.3e}")
         if best is None or score < best[0]:
             best = (score, model)
@@ -434,7 +443,9 @@ def refine(capture: Capture, budget_s: float = 7200.0, quick: bool = False, prog
         result.stop_reason = result.stop_reason or "all refinement rounds used"
         # Every scheduled round ran and the threshold is still missed: the
         # families tried do not get there (as a stall), not a time limit.
-        result.stalled = best[0] > target
+        result.stalled = best is not None and best[0] > target
+    if best is None:
+        raise RuntimeError("no refinement round produced a model with a finite dev ESR")
     if resume and not (state and state.get("finished")):
         keep(len(rounds), finished=True)
     result.model = best[1]

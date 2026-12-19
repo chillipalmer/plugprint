@@ -183,12 +183,16 @@ thresholds and verdicts do not change.
 | unmodellable | the profile rules out snapshot mode: stochastic, time-varying, memory over 2 s (30 s for level-dependent targets), or block-size dependent |
 
 The compute budget is a hard limit, give or take one round. No round starts
-with less than a minute left or when the last round's duration would
-overrun it, and each round gets at most 80% of what is left:
+with less than a minute left or when the last round of the same family
+took longer than what is left (a round of a family not yet run starts with
+what is left as its limit), and each round gets at most 80% of what is left:
 Wiener-Hammerstein fits stop their starts, knot adaptation, iterations and
 corner trials at that limit (keeping the best so far), recurrent fits stop
 their iterations (each recurrent round gets an equal part of what is left of
-the recurrent share, and its learning rate decays over that time), and level-dependent fits stop their detector polishes and
+the recurrent share, and its learning rate decays over that time; a step
+whose loss or gradient is not finite goes back to the last finite weights
+at half the learning rate), a round whose dev ESR is not finite is
+discarded, and level-dependent fits stop their detector polishes and
 keep the best point so far. The first round always runs, since a run
 without a model has nothing to examine, so a run can overrun by at most one
 round's overheads. Adaptive probe rounds share what is left equally and are

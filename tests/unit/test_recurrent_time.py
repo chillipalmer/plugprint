@@ -116,3 +116,42 @@ def test_borderline_memory_schedules_both_kinds(monkeypatch):
     fams = [f for f, _ in refine.schedule(short_b, 48000)]
     assert fams[0] == "wiener_hammerstein" and fams[-1] == "dynamic_curve"
     assert fams.index("dynamic_curve") > max(i for i, f in enumerate(fams) if f == "wiener_hammerstein")
+
+
+def test_training_survives_non_finite_steps():
+    """A loss that overflows does not leave NaN weights: training returns to
+    the last finite weights and stops if it keeps diverging."""
+    pytest.importorskip("torch")
+    rng = np.random.default_rng(1)
+    x = rng.standard_normal(8000) * 0.3
+    y = np.full_like(x, np.inf)
+    msgs = []
+    cfg = rec.RNNConfig(hidden=4, seq=256, warm=64, batch=2, steps=1000, device="cpu")
+    m = rec.fit_recurrent([(x, y, None)], 48000, cfg, progress=msgs.append)
+    assert any("keeps diverging" in s for s in msgs)
+    assert all(np.isfinite(t).all() for t in (m.w_ih, m.w_hh, m.b_ih, m.b_hh, m.w_out, m.b_out, m.skip))
+
+
+def test_a_non_finite_round_is_discarded(isolated_data_root, monkeypatch):
+    from dataclasses import replace
+
+    from lab.capture import run_capture
+    from lab.dataset import DatasetConfig
+    from lab.measure import MeasureConfig
+    from lab.render import open_backend
+    cfg = replace(DatasetConfig.preset("quick"), train_s=6.0, dev_s=3.0, test_s=3.0, diag_s=3.0)
+    cap = run_capture(open_backend("benchmark", "B12"), MeasureConfig.preset("quick"), cfg)
+
+    def nan_rec(train, fs, c, init=None, progress=None):
+        m = _identity_rnn(c.hidden)
+        m.skip = np.array([np.nan])
+        return m
+
+    seen = []
+    monkeypatch.setattr(rec, "available", lambda: True)
+    monkeypatch.setattr(rec, "fit_recurrent", nan_rec)
+    monkeypatch.setattr(refine, "fit_dynamic", lambda train, fs, c, progress=None, start=None: _identity_rnn(4))
+    monkeypatch.setattr(refine, "fixed_filter", lambda m: None)
+    fit = refine.refine(cap, budget_s=1000.0, quick=True, resume=False, progress=seen.append)
+    assert any("not finite" in s for s in seen)
+    assert np.isfinite(fit.history).all() and fit.model.skip[0] == 1.0

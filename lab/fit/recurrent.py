@@ -2,6 +2,7 @@
 playback does not."""
 from __future__ import annotations
 
+import copy
 import math
 import os
 import time
@@ -21,6 +22,9 @@ def available() -> bool:
 
 
 DEVICE_ENV = "PLUGPRINT_TORCH_DEVICE"
+#: Consecutive diverged steps (each restarting from the last finite weights
+#: at half the learning rate) before training gives up.
+MAX_BAD_STEPS = 8
 
 
 def pick_device(want: str | None = None) -> str:
@@ -95,6 +99,8 @@ def fit_recurrent(train_pairs, sample_rate: int, cfg: RNNConfig, init: Recurrent
             net.skip.copy_(torch.tensor(init.skip))
     net = net.to(device)
     opt = torch.optim.Adam(net.parameters(), lr=cfg.lr)
+    good = copy.deepcopy(net.state_dict())      # last weights known to be finite
+    peak_lr, bad, bad_total = cfg.lr, 0, 0
     total = cfg.seq + cfg.warm
     start_time = time.monotonic()
     step = 0
@@ -102,7 +108,7 @@ def fit_recurrent(train_pairs, sample_rate: int, cfg: RNNConfig, init: Recurrent
         # Cosine decay over whichever runs out first, the steps or the time
         # limit, so a time-limited round still ends at a low learning rate.
         frac = max((step - 1) / cfg.steps, (time.monotonic() - start_time) / max(cfg.time_limit_s, 1e-9))
-        lr = cfg.lr / 20 + (cfg.lr - cfg.lr / 20) * 0.5 * (1 + math.cos(math.pi * min(frac, 1.0)))
+        lr = peak_lr / 20 + (peak_lr - peak_lr / 20) * 0.5 * (1 + math.cos(math.pi * min(frac, 1.0)))
         for group in opt.param_groups:
             group["lr"] = lr
         bx = np.empty((cfg.batch, total, 1), np.float32)
@@ -118,14 +124,36 @@ def fit_recurrent(train_pairs, sample_rate: int, cfg: RNNConfig, init: Recurrent
         loss = (e ** 2).sum() / ((ty[:, cfg.warm:] ** 2).sum() + 1e-9)
         opt.zero_grad()
         loss.backward()
-        torch.nn.utils.clip_grad_norm_(net.parameters(), 1.0)
+        norm = torch.nn.utils.clip_grad_norm_(net.parameters(), 1.0)
+        if not (torch.isfinite(loss) and torch.isfinite(norm)):
+            # A step that overflowed would turn every weight into NaN: go
+            # back to the last finite weights with a fresh optimiser and
+            # half the learning rate.
+            bad += 1
+            bad_total += 1
+            net.load_state_dict(good)
+            peak_lr /= 2
+            opt = torch.optim.Adam(net.parameters(), lr=peak_lr)
+            say(f"recurrent step {step}: non-finite loss or gradient; back to the last finite weights, "
+                f"peak learning rate {peak_lr:.1e}")
+            if bad >= MAX_BAD_STEPS:
+                say("recurrent training stopped: it keeps diverging")
+                break
+            continue
         opt.step()
+        if step % 50 == 0:
+            if all(bool(torch.isfinite(p).all()) for p in net.parameters()):
+                good = copy.deepcopy(net.state_dict())
+                bad = 0
         if step % 50 == 0:
             say(f"recurrent step {step}: train ESR {loss.item():.3e}")
         if time.monotonic() - start_time > cfg.time_limit_s:
             say("recurrent training stopped at its time limit")
             break
-    say(f"recurrent training: {step} steps in {time.monotonic() - start_time:.0f} s on {device}")
+    if not all(bool(torch.isfinite(p).all()) for p in net.parameters()):
+        net.load_state_dict(good)
+    say(f"recurrent training: {step} steps in {time.monotonic() - start_time:.0f} s on {device}"
+        + (f" ({bad_total} non-finite steps skipped)" if bad_total else ""))
 
     net = net.to("cpu")
     g = net.gru

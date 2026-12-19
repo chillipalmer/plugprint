@@ -100,3 +100,19 @@ def test_recurrent_rounds_share_half_the_budget(isolated_data_root, monkeypatch)
     assert limits[0] == pytest.approx(share / 2, rel=0.05)      # two rounds
     # The first round finished at once, so the second may use the rest of the share.
     assert share - 10 < limits[1] <= share
+
+
+def test_lookahead_targets_keep_the_recurrent_round(monkeypatch):
+    monkeypatch.setattr(rec, "available", lambda: True)
+    families = [f for f, _ in refine.schedule({**LONG, "lookahead_samples": 12}, 48000)]
+    assert families[:4] == ["recurrent", "dynamic_curve", "lookahead_gain", "lookahead_gain"]
+
+
+def test_borderline_memory_schedules_both_kinds(monkeypatch):
+    monkeypatch.setattr(rec, "available", lambda: False)
+    long_b = [f for f, _ in refine.schedule({**LONG, "memory_borderline": True}, 48000)]
+    assert long_b[:2] == ["wiener_hammerstein"] * 2 and "dynamic_curve" in long_b[2:]
+    short_b = {**LONG, "memory": "short", "memory_seconds": 0.01, "memory_borderline": True}
+    fams = [f for f, _ in refine.schedule(short_b, 48000)]
+    assert fams[0] == "wiener_hammerstein" and fams[-1] == "dynamic_curve"
+    assert fams.index("dynamic_curve") > max(i for i, f in enumerate(fams) if f == "wiener_hammerstein")

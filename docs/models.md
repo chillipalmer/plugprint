@@ -30,7 +30,10 @@ Wiener-Hammerstein, 1e-6 for level-dependent curves, because a model can
 meet the loose nonlinear ESR threshold while missing structure), when dev
 ESR improves by less than 10% over three rounds, or when the compute budget
 runs out. A fallback family is only tried while the best model so far
-misses the threshold with margin. For level-dependent (long-memory) targets
+misses the threshold with margin. When the history difference is within
+10 dB of the long-memory line (`memory_borderline`), both kinds are
+scheduled: two static rounds before the level-dependent ones for a target
+classed long, the level-dependent ones after the static ones otherwise. For level-dependent (long-memory) targets
 the recurrent family, when installed, runs first and may use up to 80% of
 the compute budget (one round in the full preset, two in quick); the
 level-dependent curve families follow.
@@ -65,16 +68,19 @@ so a hard knee fits without ringing either side of it.
 
 The measurement steps a -30 dBFS tone to 0 dBFS and records how many
 samples before the step the aligned output already departs from the quiet
-tone (`checks.lookahead`). Four samples or more is reported as the
-profile's `lookahead_samples`, and the lookahead gain family is tried before
-the level-dependent curve. Shorter leads come from linear-phase filters
-ringing ahead of a loud step's harmonics. The family runs at the base rate,
+tone (`checks.lookahead`). Eight samples or more is reported as the
+profile's `lookahead_samples`, and the lookahead gain family is tried after
+the first level-dependent curve round. Shorter leads come from linear-phase filters
+ringing ahead of a loud step's harmonics, or a fast compressor's onset. The family runs at the base rate,
 as lookahead limiters usually do. Its fit scores each lookahead and peak
 window by the exact least-squares static gain, then searches attack and
 release: for fixed smoothing times the output is linear in the static
 gain's coefficients once it is known which samples are attack and which
 release, so each score alternates least squares with recomputing that
-pattern. A slow attack over a long window looks like a fast one over the
+pattern. Every score is the model's own playback on the training chunks: a
+solve under a frozen pattern can fit that pattern with gains the model never
+plays back, so a pass is taken (damped if need be) only when playback
+improves, and the static gain is held to 0 to 16 (+24 dB). A slow attack over a long window looks like a fast one over the
 right window, so a coarse smoothing grid is tried at several likely
 lookaheads before the fine search. On the full training set the static
 gain is then solved as a linear gain and held in dB, each with and without

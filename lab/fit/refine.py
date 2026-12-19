@@ -96,38 +96,57 @@ def schedule(profile: dict, fs: int, quick: bool = False, zero_dc: bool = False,
     if profile["linear"]:
         base = taps_for(profile["memory_seconds"], fs)
         return [("fir", {"taps": t}) for t in (base, min(base * 2, 1 << 15), min(base * 4, 1 << 15))]
+    static = _static_rounds(profile, fs, quick, zero_dc, symmetric)
+    borderline = bool(profile.get("memory_borderline"))
     if profile["memory"] == "long":
-        secs = 6.0 if quick else 16.0
-        rounds = []
-        if rec.available():
-            # The learned model goes first: on real level-dependent targets it
-            # fits best, and run last it was left minutes of a slow budget.
-            # It gets RECURRENT_SHARE of the budget, bounded by time rather
-            # than steps (the step count is a ceiling). A full fit spends it
-            # on one round: a second, larger model starting from scratch did
-            # worse in the same time than the first one trained for longer.
-            if quick:
-                rounds += [("recurrent", rec.RNNConfig(hidden=24, steps=300, lr=2e-3, seed=1)),
-                           ("recurrent", rec.RNNConfig(hidden=32, steps=600, lr=1e-3, seed=2))]
-            else:
-                rounds += [("recurrent", rec.RNNConfig(hidden=24, steps=100000, lr=2e-3, seed=1))]
-        lead = int(profile.get("lookahead_samples", 0))
-        if lead > 0:
-            # Gain moves before its cause: only a model that sees the input
-            # ahead of the audio it scales can do that.
-            rounds = [("lookahead_gain", LookaheadConfig(level_coefs=24, fit_seconds=secs, lookahead_hint=lead,
-                                                         max_lookahead=max(512, 2 * lead))),
-                      ("lookahead_gain", LookaheadConfig(level_coefs=32, fit_seconds=secs, seed=1,
-                                                         lookahead_hint=lead, max_lookahead=max(512, 2 * lead)))]
-        # The second level-dependent round keeps the first round's detector
-        # and tries a gain that depends on level only (a compressor): fewer
-        # unknowns, no ripple along the input.
-        rounds += [("dynamic_curve", DynConfig(input_coefs=24, level_coefs=16, fit_seconds=secs, symmetric=symmetric)),
-                   ("dynamic_curve", DynConfig(input_coefs=8, level_coefs=24, fit_seconds=secs, seed=1,
-                                               gain_only=True)),
-                   ("dynamic_curve", DynConfig(input_coefs=32, level_coefs=24, fit_seconds=secs, seed=2,
-                                               symmetric=symmetric))]
-        return rounds
+        # Near the long-memory line a static model may still be the right
+        # one (an analogue EQ whose history difference reads -34 dB): two
+        # static rounds first, since they are quick to rule out.
+        return (static[:2] if borderline else []) + _long_rounds(profile, quick, symmetric)
+    if borderline:
+        return static + _long_rounds(profile, quick, symmetric)
+    return static
+
+
+def _long_rounds(profile: dict, quick: bool, symmetric: bool) -> list:
+    """Rounds for a level-dependent target: recurrent, then the
+    level-dependent curves, with lookahead gain after the first curve round
+    when the gain leads its cause."""
+    secs = 6.0 if quick else 16.0
+    rounds = []
+    if rec.available():
+        # The learned model goes first: on real level-dependent targets it
+        # fits best, and run last it was left minutes of a slow budget.
+        # It gets RECURRENT_SHARE of the budget, bounded by time rather
+        # than steps (the step count is a ceiling). A full fit spends it
+        # on one round: a second, larger model starting from scratch did
+        # worse in the same time than the first one trained for longer.
+        if quick:
+            rounds += [("recurrent", rec.RNNConfig(hidden=24, steps=300, lr=2e-3, seed=1)),
+                       ("recurrent", rec.RNNConfig(hidden=32, steps=600, lr=1e-3, seed=2))]
+        else:
+            rounds += [("recurrent", rec.RNNConfig(hidden=24, steps=100000, lr=2e-3, seed=1))]
+    # The second level-dependent round keeps the first round's detector
+    # and tries a gain that depends on level only (a compressor): fewer
+    # unknowns, no ripple along the input.
+    dyn = [("dynamic_curve", DynConfig(input_coefs=24, level_coefs=16, fit_seconds=secs, symmetric=symmetric)),
+           ("dynamic_curve", DynConfig(input_coefs=8, level_coefs=24, fit_seconds=secs, seed=1, gain_only=True)),
+           ("dynamic_curve", DynConfig(input_coefs=32, level_coefs=24, fit_seconds=secs, seed=2,
+                                       symmetric=symmetric))]
+    lead = int(profile.get("lookahead_samples", 0))
+    if lead > 0:
+        # Gain moves before its cause: a model that sees the input ahead of
+        # the audio it scales can follow that. On a real limiter the first
+        # level-dependent curve round still fitted better, so it goes first.
+        look = [("lookahead_gain", LookaheadConfig(level_coefs=24, fit_seconds=secs, lookahead_hint=lead,
+                                                   max_lookahead=max(512, 2 * lead))),
+                ("lookahead_gain", LookaheadConfig(level_coefs=32, fit_seconds=secs, seed=1,
+                                                   lookahead_hint=lead, max_lookahead=max(512, 2 * lead)))]
+        return rounds + dyn[:1] + look + dyn[1:]
+    return rounds + dyn
+
+
+def _static_rounds(profile: dict, fs: int, quick: bool, zero_dc: bool, symmetric: bool) -> list:
     b = min(taps_for(profile["memory_seconds"], fs, minimum=1024), 4096)
     secs, iters = (8.0, 10) if quick else (16.0, 30)
     rounds = [

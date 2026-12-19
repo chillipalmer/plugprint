@@ -21,6 +21,10 @@ from .base import Model
 from .dynamic import LEVEL_FLOOR_DB, check_level_unit, level_knots, smoothing
 
 MAX_LOOKAHEAD = 4096
+#: The static gain is held to 0 .. GAIN_MAX (+24 dB): a gain computer never
+#: inverts the signal, and no real one adds more make-up gain than that.
+GAIN_MAX = 16.0
+GAIN_MAX_DB = 20.0 * np.log10(GAIN_MAX)
 
 
 def peak_levels(x: np.ndarray, window: int, hist: np.ndarray | None = None) -> np.ndarray:
@@ -54,6 +58,11 @@ def smooth_gain(G: np.ndarray, att: float, rel: float, g0: float = 1.0) -> tuple
     return np.asarray(out), np.asarray(ks), g
 
 
+def static_gain_values(s: np.ndarray, gain_db: bool) -> np.ndarray:
+    """The spline's values as a gain, held to 0 .. GAIN_MAX."""
+    return 10 ** (np.minimum(s, GAIN_MAX_DB) / 20) if gain_db else np.clip(s, 0.0, GAIN_MAX)
+
+
 class LookaheadGainModel(Model):
     family = "lookahead_gain"
 
@@ -83,7 +92,7 @@ class LookaheadGainModel(Model):
 
     def static_gain(self, lvl: np.ndarray) -> np.ndarray:
         s = gain_basis(lvl, len(self.coef), self.level_lo, self.level_hi, self.level_unit) @ self.coef
-        return 10 ** (s / 20) if self.gain_db else s
+        return static_gain_values(s, self.gain_db)
 
     def process_block(self, x):
         x = np.asarray(x, np.float64)

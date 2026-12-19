@@ -6,7 +6,9 @@
 2. Attack and release on a grid, then polished. For given smoothing times the
    gain is linear in the static gain's coefficients once it is known which
    samples are attack and which release, so each score alternates exact
-   least squares with recomputing that pattern.
+   least squares (gain held to 0 .. GAIN_MAX) with recomputing that pattern,
+   and scores the model's own playback: a solve under a frozen pattern can
+   fit that pattern with wild gains that the model never plays back.
 3. The final solve moves level knots towards the static gain's knee and
    tries a hard corner there.
 """
@@ -20,7 +22,7 @@ import numpy as np
 from scipy import linalg, optimize, signal
 
 from ..models.dynamic import smoothing
-from ..models.lookahead import LookaheadGainModel, gain_basis, peak_levels, smooth_gain
+from ..models.lookahead import GAIN_MAX, GAIN_MAX_DB, LookaheadGainModel, gain_basis, peak_levels, smooth_gain
 from .data import chunks
 from .dynamic import LEVEL_LOW_PERCENTILE, LEVEL_SPAN_DB, _kink_unit, _level_penalty
 
@@ -100,23 +102,44 @@ class _Problem:
     def bases(self, unit=None):
         return [gain_basis(lv, self.ke, self.lo, self.hi, unit).toarray() for *_, lv in self.items]
 
+    def playback_esr(self, B, coef, att, rel) -> float:
+        """ESR of the model's own playback (static gain held to its range,
+        smoothing from unity) on these chunks."""
+        err = den = 0.0
+        for b, (xd, y, m, _) in zip(B, self.items):
+            g, _, _ = smooth_gain(np.clip(b @ coef, 0.0, GAIN_MAX), att, rel)
+            r = (y - xd * g) * m
+            err += float(r @ r)
+            den += float(np.sum((y * m) ** 2))
+        return err / (den or 1.0)
+
     def solve(self, att, rel, coef=None, unit=None, passes=PATTERN_PASSES, B=None):
-        """Least-squares static gain for the given smoothing; returns (coef, ESR)."""
+        """Least-squares static gain for the given smoothing; returns (coef,
+        ESR of the resulting model's playback).
+
+        Each pass freezes which samples are attack and which release (from
+        the current gain) and solves for the gain exactly under that
+        pattern. The new gain changes the pattern, so a pass's step is only
+        taken, damped if need be, when the playback ESR improves."""
         B = self.bases(unit) if B is None else B
-        best = (np.inf, None)
         if coef is None:
             coef = self._solve([(b, None) for b in B], unit)[0]
+        err = self.playback_esr(B, coef, att, rel)
         for _ in range(passes):
             cols = []
             for b, (x, _, _, _) in zip(B, self.items):
-                _, ks, _ = smooth_gain(b @ coef, att, rel)
+                _, ks, _ = smooth_gain(np.clip(b @ coef, 0.0, GAIN_MAX), att, rel)
                 cols.append((b, ks))
-            coef, err = self._solve(cols, unit)
-            if err < best[0] * (1 - 1e-6):
-                best = (err, coef)
+            new = self._solve(cols, unit)[0]
+            for frac in (1.0, 0.5, 0.25):
+                cand = coef + frac * (new - coef)
+                e = self.playback_esr(B, cand, att, rel)
+                if e < err * (1 - 1e-6):
+                    break
             else:
                 break
-        return best[1], best[0]
+            coef, err = cand, e
+        return coef, err
 
     def _solve(self, cols, unit):
         k = self.ke
@@ -136,7 +159,16 @@ class _Problem:
         scale = np.trace(G) / k or 1.0
         A = G + _level_penalty(np.diag(G).copy(), scale)
         sc = 1.0 / np.sqrt(np.maximum(np.diag(A), 1e-300))
-        c = sc * linalg.solve(A * sc[:, None] * sc[None, :], g * sc, assume_a="pos")
+        As, gs = A * sc[:, None] * sc[None, :], g * sc
+        c = sc * linalg.solve(As, gs, assume_a="pos")
+        if c.min() < 0.0 or c.max() > GAIN_MAX:
+            # B-spline coefficients in 0 .. GAIN_MAX keep the gain there:
+            # the same quadratic, as bounded least squares on its Cholesky
+            # factor.
+            R = linalg.cholesky(As)
+            z = linalg.solve_triangular(R, gs, trans="T")
+            u = optimize.lsq_linear(R, z, bounds=(0.0, GAIN_MAX / sc), method="bvls").x
+            c = sc * u
         err = sum(float(np.sum((F @ c - t) ** 2)) for F, t in mats)
         return c, err / (den or 1.0)
 
@@ -164,13 +196,14 @@ class _Problem:
             err = den = 0.0
             JtJ, Jtr = np.zeros((k, k)), np.zeros(k)
             for b, (xd, y, m, _) in zip(B, self.items):
-                G0 = 10 ** ((b @ c) / 20)
+                sdb = b @ c
+                G0 = 10 ** (np.minimum(sdb, GAIN_MAX_DB) / 20)
                 g, ks, _ = smooth_gain(G0, att, rel)
                 r = (y - xd * g) * m
                 err += float(r @ r)
                 den += float(np.sum((y * m) ** 2))
                 if want_jac:
-                    J = _ltv(b * (G0 * (np.log(10) / 20))[:, None], ks) * (xd * m)[:, None]
+                    J = _ltv(b * (G0 * (np.log(10) / 20) * (sdb < GAIN_MAX_DB))[:, None], ks) * (xd * m)[:, None]
                     JtJ += J.T @ J
                     Jtr += J.T @ r
             return err / (den or 1.0), JtJ, Jtr

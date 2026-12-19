@@ -73,3 +73,43 @@ def test_fit_recovers_a_lookahead_limiter():
     p = m.process(x)
     yd = np.r_[np.zeros(64), y][:len(y)]
     assert np.sum((yd - p)[fs:] ** 2) / np.sum(yd[fs:] ** 2) < 1e-5
+
+
+def _rms_compressor(seed, fs=48000, n=3 * 48000):
+    """A compressor the family cannot match exactly: RMS detector, gain
+    smoothed on the level, no lookahead. With a zero-length peak window the
+    model's level passes through every quiet level at each zero crossing."""
+    r = np.random.default_rng(seed)
+    x = r.standard_normal(n) * np.repeat(10 ** (r.uniform(-40, 0, n // 2400) / 20), 2400) * 0.3
+    k = np.exp(-1 / (0.02 * fs))
+    from scipy import signal
+    env = np.sqrt(signal.lfilter([1 - k], [1, -k], x ** 2)) + 1e-9
+    lvl = 20 * np.log10(env)
+    g = 10 ** (-np.maximum(lvl + 20, 0) * 0.75 / 20)
+    return x, x * g
+
+
+def test_reported_train_esr_is_the_models_playback():
+    """The solve's score is the model's own playback on the same chunks, not
+    the error under the frozen attack/release pattern (which once reported
+    1e-2 for a model that played back at 1e3)."""
+    from lab.fit.lookahead import _Problem
+    from lab.models.dynamic import smoothing
+    from lab.models.lookahead import GAIN_MAX
+    fs = 48000
+    data = [(x, y, np.ones(len(x))) for x, y in (_rms_compressor(s) for s in range(3))]
+    p = _Problem(data, 0, 0, 24)
+    att, rel = smoothing(0.0005, fs), smoothing(0.3, fs)
+    coef, esr = p.solve(att, rel)
+    m = LookaheadGainModel(fs, lookahead=0, window=0, attack_s=0.0005, release_s=0.3, level_lo=p.lo,
+                           level_hi=p.hi, coef=coef)
+    num = den = 0.0
+    for x, y, _ in data:
+        m.reset()
+        num += float(np.sum((y - m.process(x)) ** 2))
+        den += float(np.sum(y ** 2))
+    assert num / den == pytest.approx(esr, rel=1e-6)
+    lv = np.linspace(p.lo, p.hi, 200)
+    assert m.static_gain(lv).min() >= 0.0 and m.static_gain(lv).max() <= GAIN_MAX
+    assert esr < 0.5
+

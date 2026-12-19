@@ -41,7 +41,7 @@ class MeasureConfig:
     dyn_freq: float = 1000.0
     dyn_segment_s: float = 1.0
     history_probe_s: float = 8.0
-    repeats: int = 3
+    repeats: int = 2
     alt_sample_rate: int = 96000
     alt_block_size: int = 64
     check_freqs: tuple = (100.0, 1000.0, 5000.0)

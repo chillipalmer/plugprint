@@ -1,0 +1,99 @@
+"""The recurrent family's place and time in the fit schedule (M5 step 1)."""
+import time
+
+import numpy as np
+import pytest
+
+from lab.fit import recurrent as rec
+from lab.fit import refine
+
+
+LONG = {"linear": False, "memory": "long", "memory_seconds": 1.0, "lookahead_samples": 0}
+
+
+def test_recurrent_runs_first_for_long_memory(monkeypatch):
+    monkeypatch.setattr(rec, "available", lambda: True)
+    families = [f for f, _ in refine.schedule(LONG, 48000)]
+    assert families[:2] == ["recurrent", "recurrent"]
+    assert "dynamic_curve" in families[2:]
+    # Full runs are bounded by time, not by a small step count.
+    assert all(c.steps >= 20000 for f, c in refine.schedule(LONG, 48000) if f == "recurrent")
+
+
+def test_no_recurrent_without_framework(monkeypatch):
+    monkeypatch.setattr(rec, "available", lambda: False)
+    assert "recurrent" not in [f for f, _ in refine.schedule(LONG, 48000)]
+    assert refine.schedule(LONG, 48000)[0][0] == "dynamic_curve"
+
+
+def test_static_targets_keep_their_schedule(monkeypatch):
+    monkeypatch.setattr(rec, "available", lambda: True)
+    prof = {"linear": False, "memory": "short", "memory_seconds": 0.01}
+    assert {f for f, _ in refine.schedule(prof, 48000)} == {"wiener_hammerstein"}
+
+
+def test_pick_device(monkeypatch):
+    pytest.importorskip("torch")
+    assert rec.pick_device("cpu") == "cpu"
+    monkeypatch.setenv(rec.DEVICE_ENV, "cpu")
+    assert rec.pick_device() == "cpu"
+    monkeypatch.setenv(rec.DEVICE_ENV, "auto")
+    assert rec.pick_device() in ("cpu", "cuda", "mps")
+    with pytest.raises(ValueError):
+        rec.pick_device("tpu")
+
+
+def test_training_stops_at_time_limit_and_returns_cpu_model():
+    pytest.importorskip("torch")
+    rng = np.random.default_rng(0)
+    x = rng.standard_normal(20000) * 0.3
+    y = np.tanh(2 * x) / 2
+    cfg = rec.RNNConfig(hidden=4, seq=512, warm=64, batch=2, steps=10 ** 6, time_limit_s=2.0, device="cpu")
+    t = time.monotonic()
+    msgs = []
+    m = rec.fit_recurrent([(x, y, None)], 48000, cfg, progress=msgs.append)
+    assert time.monotonic() - t < 30
+    assert any("time limit" in s for s in msgs)
+    assert any("on cpu" in s for s in msgs)
+    assert m.w_hh.shape == (12, 4) and np.isfinite(m.process(x[:1000])).all()
+
+
+def _identity_rnn(hidden):
+    from lab.models import RecurrentModel
+    z = np.zeros
+    return RecurrentModel(48000, z((3 * hidden, 2)), z((3 * hidden, hidden)), z(3 * hidden), z(3 * hidden),
+                          z((2, hidden)), z(2), np.ones(1))
+
+
+def test_recurrent_rounds_share_half_the_budget(isolated_data_root, monkeypatch):
+    """Two recurrent rounds split half the budget between them; the curve
+    families still get the rest."""
+    from dataclasses import replace
+
+    from lab.capture import run_capture
+    from lab.dataset import DatasetConfig
+    from lab.measure import MeasureConfig
+    from lab.render import open_backend
+    cfg = replace(DatasetConfig.preset("quick"), train_s=6.0, dev_s=3.0, test_s=3.0, diag_s=3.0)
+    cap = run_capture(open_backend("benchmark", "B12"), MeasureConfig.preset("quick"), cfg)
+    assert cap.record["profile"]["memory"] == "long"
+    limits, order = [], []
+
+    def fake_rec(train, fs, c, init=None, progress=None):
+        limits.append(c.time_limit_s)
+        order.append("recurrent")
+        return _identity_rnn(c.hidden)
+
+    def fake_dyn(train, fs, c, progress=None, start=None):
+        order.append("dynamic_curve")
+        return _identity_rnn(4)
+
+    monkeypatch.setattr(rec, "available", lambda: True)
+    monkeypatch.setattr(rec, "fit_recurrent", fake_rec)
+    monkeypatch.setattr(refine, "fit_dynamic", fake_dyn)
+    monkeypatch.setattr(refine, "fixed_filter", lambda m: None)
+    refine.refine(cap, budget_s=1000.0, quick=True, resume=False)
+    assert order[:2] == ["recurrent", "recurrent"] and "dynamic_curve" in order
+    assert limits[0] == pytest.approx(250.0, rel=0.05)      # half of 500 s, two rounds
+    # The first round finished at once, so the second may use the rest of the share.
+    assert 490.0 < limits[1] <= 1000.0 * refine.RECURRENT_SHARE

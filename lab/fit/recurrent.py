@@ -2,6 +2,8 @@
 playback does not."""
 from __future__ import annotations
 
+import math
+import os
 import time
 from dataclasses import dataclass
 
@@ -18,6 +20,27 @@ def available() -> bool:
     return True
 
 
+DEVICE_ENV = "PLUGPRINT_TORCH_DEVICE"
+
+
+def pick_device(want: str | None = None) -> str:
+    """The device recurrent training runs on: `want`, else $PLUGPRINT_TORCH_DEVICE,
+    else "auto" (a CUDA GPU, then Apple silicon's GPU, then the CPU)."""
+    import torch
+
+    want = (want or os.environ.get(DEVICE_ENV) or "auto").lower()
+    if want == "auto":
+        if torch.cuda.is_available():
+            return "cuda"
+        mps = getattr(torch.backends, "mps", None)
+        if mps is not None and mps.is_available():
+            return "mps"
+        return "cpu"
+    if want not in ("cpu", "cuda", "mps"):
+        raise ValueError(f"unknown training device {want!r} (auto, cpu, cuda or mps)")
+    return want
+
+
 @dataclass
 class RNNConfig:
     hidden: int = 16
@@ -29,6 +52,7 @@ class RNNConfig:
     seconds: float = 120.0
     time_limit_s: float = 1800.0
     seed: int = 0
+    device: str | None = None       # None: pick_device()
 
 
 def fit_recurrent(train_pairs, sample_rate: int, cfg: RNNConfig, init: RecurrentModel | None = None,
@@ -55,6 +79,13 @@ def fit_recurrent(train_pairs, sample_rate: int, cfg: RNNConfig, init: Recurrent
             ro = self.out(h)
             return self.skip * x + ro[..., :1] + x * ro[..., 1:]
 
+    device = pick_device(cfg.device)
+    if device != "cpu":
+        try:
+            _gpu_check(Net, device)
+        except Exception as exc:    # an operation the GPU backend lacks
+            say(f"recurrent training: {device} unusable ({exc}); using the CPU")
+            device = "cpu"
     net = Net()
     if init is not None:
         with torch.no_grad():
@@ -65,11 +96,18 @@ def fit_recurrent(train_pairs, sample_rate: int, cfg: RNNConfig, init: Recurrent
             net.out.weight.copy_(torch.tensor(init.w_out))
             net.out.bias.copy_(torch.tensor(init.b_out))
             net.skip.copy_(torch.tensor(init.skip))
+    net = net.to(device)
     opt = torch.optim.Adam(net.parameters(), lr=cfg.lr)
-    sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, cfg.steps, eta_min=cfg.lr / 20)
     total = cfg.seq + cfg.warm
     start_time = time.monotonic()
+    step = 0
     for step in range(1, cfg.steps + 1):
+        # Cosine decay over whichever runs out first, the steps or the time
+        # limit, so a time-limited round still ends at a low learning rate.
+        frac = max((step - 1) / cfg.steps, (time.monotonic() - start_time) / max(cfg.time_limit_s, 1e-9))
+        lr = cfg.lr / 20 + (cfg.lr - cfg.lr / 20) * 0.5 * (1 + math.cos(math.pi * min(frac, 1.0)))
+        for group in opt.param_groups:
+            group["lr"] = lr
         bx = np.empty((cfg.batch, total, 1), np.float32)
         by = np.empty((cfg.batch, total, 1), np.float32)
         for i in range(cfg.batch):
@@ -77,7 +115,7 @@ def fit_recurrent(train_pairs, sample_rate: int, cfg: RNNConfig, init: Recurrent
             s = int(rng.integers(0, len(xs[k]) - total))
             bx[i, :, 0] = xs[k][s:s + total]
             by[i, :, 0] = ys[k][s:s + total]
-        tx, ty = torch.from_numpy(bx), torch.from_numpy(by)
+        tx, ty = torch.from_numpy(bx).to(device), torch.from_numpy(by).to(device)
         pred = net(tx)
         e = (pred - ty)[:, cfg.warm:]
         loss = (e ** 2).sum() / ((ty[:, cfg.warm:] ** 2).sum() + 1e-9)
@@ -85,14 +123,25 @@ def fit_recurrent(train_pairs, sample_rate: int, cfg: RNNConfig, init: Recurrent
         loss.backward()
         torch.nn.utils.clip_grad_norm_(net.parameters(), 1.0)
         opt.step()
-        sched.step()
         if step % 50 == 0:
             say(f"recurrent step {step}: train ESR {loss.item():.3e}")
         if time.monotonic() - start_time > cfg.time_limit_s:
             say("recurrent training stopped at its time limit")
             break
+    say(f"recurrent training: {step} steps in {time.monotonic() - start_time:.0f} s on {device}")
 
+    net = net.to("cpu")
     g = net.gru
     d = lambda t: t.detach().double().numpy().copy()
     return RecurrentModel(sample_rate, d(g.weight_ih_l0), d(g.weight_hh_l0), d(g.bias_ih_l0), d(g.bias_hh_l0),
                           d(net.out.weight), d(net.out.bias), d(net.skip))
+
+
+def _gpu_check(net_cls, device: str) -> None:
+    """One forward and backward pass on `device`, so a backend that lacks an
+    operation fails here rather than mid-training."""
+    import torch
+
+    net = net_cls().to(device)
+    x = torch.zeros((1, 8, 1), device=device)
+    net(x).sum().backward()

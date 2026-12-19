@@ -49,7 +49,7 @@ different experiment, recorded as such.
    full scale; if that shows a lookahead (a limiter whose ceiling sits at
    0 dBFS), the history probe is repeated the same way.
 8. **Repeatability floor**: every signal above is rendered again from fresh
-   instances; the worst null between repeats is the floor. Each null is taken
+   instances (once in both presets); the worst null between repeats is the floor. Each null is taken
    against the larger of that render's RMS and the loudest render's RMS less
    40 dB, so a faint noise floor seeded afresh per instance (dither, a
    clock-seeded noise source) is not read as randomness on the renders of

@@ -36,6 +36,8 @@ STRUCTURE_ESR = 1e-5
 DYNAMIC_STRUCTURE_ESR = 1e-6
 # A round is not started with less than this much budget left.
 MIN_ROUND_S = 60.0
+# The share of the fit budget the recurrent rounds may use together.
+RECURRENT_SHARE = 0.5
 
 
 @dataclass
@@ -95,6 +97,14 @@ def schedule(profile: dict, fs: int, quick: bool = False, zero_dc: bool = False,
     if profile["memory"] == "long":
         secs = 6.0 if quick else 16.0
         rounds = []
+        if rec.available():
+            # The learned model goes first: on real level-dependent targets it
+            # fits best, and run last it was left minutes of a slow budget.
+            # Its rounds share RECURRENT_SHARE of the budget and are bounded
+            # by time, not steps (the step counts are ceilings).
+            steps = 300 if quick else 50000
+            rounds += [("recurrent", rec.RNNConfig(hidden=24, steps=steps, lr=2e-3, seed=1)),
+                       ("recurrent", rec.RNNConfig(hidden=32, steps=2 * steps, lr=1e-3, seed=2))]
         lead = int(profile.get("lookahead_samples", 0))
         if lead > 0:
             # Gain moves before its cause: only a model that sees the input
@@ -111,12 +121,6 @@ def schedule(profile: dict, fs: int, quick: bool = False, zero_dc: bool = False,
                                                gain_only=True)),
                    ("dynamic_curve", DynConfig(input_coefs=32, level_coefs=24, fit_seconds=secs, seed=2,
                                                symmetric=symmetric))]
-        if rec.available():
-            # The general recurrent model is the fallback when the level-
-            # dependent curve does not describe the target.
-            steps = 300 if quick else 2000
-            rounds += [("recurrent", rec.RNNConfig(hidden=24, steps=steps, lr=2e-3, seed=1)),
-                       ("recurrent", rec.RNNConfig(hidden=32, steps=2 * steps, lr=1e-3, seed=2))]
         return rounds
     b = min(taps_for(profile["memory_seconds"], fs, minimum=1024), 4096)
     secs, iters = (8.0, 10) if quick else (16.0, 30)
@@ -272,7 +276,8 @@ def refine(capture: Capture, budget_s: float = 7200.0, quick: bool = False, prog
                               "round_times": round_times, "done": i, "elapsed": time.monotonic() - t0,
                               "finished": finished, "stop_reason": result.stop_reason,
                               "budget_exhausted": result.budget_exhausted, "stalled": result.stalled,
-                              "skip_family": skip_family, "stall_from": stall_from, "authentic": authentic})
+                              "skip_family": skip_family, "stall_from": stall_from, "authentic": authentic,
+                              "recurrent_s": recurrent_s})
 
     authentic = state.get("authentic") if state else None
     if start is not None and aliasing.supports_variants(start):
@@ -281,6 +286,7 @@ def refine(capture: Capture, budget_s: float = 7200.0, quick: bool = False, prog
     elif authentic:
         _refit_authentic(rounds, authentic)
     skip_family = state.get("skip_family") if state else None
+    recurrent_s = float(state.get("recurrent_s", 0.0)) if state else 0.0
     stall_from = int(state.get("stall_from", 0)) if state else 0
     for i, (family, cfg) in enumerate(rounds, 1):
         if state and state.get("finished"):
@@ -314,7 +320,12 @@ def refine(capture: Capture, budget_s: float = 7200.0, quick: bool = False, prog
             model = fit_fir(train, cfg["taps"], fs)
         elif family == "recurrent":
             prev = best[1] if best and best[1].family == "recurrent" and best[1].hidden == cfg.hidden else start
-            model = rec.fit_recurrent(train, fs, replace(cfg, time_limit_s=max(1.0, left * 0.8)),
+            share = budget_s * RECURRENT_SHARE - recurrent_s
+            later = sum(1 for f, _ in rounds[i:] if f == "recurrent" and f != skip_family)
+            limit = min(left * 0.8, share / (later + 1))
+            if limit < MIN_ROUND_S and best is not None:
+                continue
+            model = rec.fit_recurrent(train, fs, replace(cfg, time_limit_s=max(1.0, limit)),
                                       init=prev, progress=say)
         elif family == "lookahead_gain":
             prev = best[1] if best and best[1].family == "lookahead_gain" else start
@@ -361,6 +372,8 @@ def refine(capture: Capture, budget_s: float = 7200.0, quick: bool = False, prog
                     variant.clean = model       # later rounds start from the fitted parts
                     model, score = variant, v_score
         round_times.append(time.monotonic() - round_start)
+        if family == "recurrent":
+            recurrent_s += round_times[-1]
         say(f"round {i}: dev ESR {score:.3e}")
         if best is None or score < best[0]:
             best = (score, model)

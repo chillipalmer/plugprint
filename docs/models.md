@@ -8,7 +8,7 @@
 | Wiener-Hammerstein | nonlinear, static or short memory | per branch: FIR, cubic spline curve at 16x oversampling, FIR; one or two branches |
 | Level-dependent curve | nonlinear with long memory | peak or RMS level detector with attack and release, then a cubic spline surface F(x, level) = x * S(x, level) + D(level); optionally 16x oversampled |
 | Lookahead gain | long memory, and gain moves before the step that causes it | peak level over a window, a spline static gain in level, attack and release smoothing of the gain itself, applied to the input delayed by the lookahead |
-| Recurrent | long memory that the level-dependent curve does not describe | GRU cell with a linear readout and a direct gain |
+| Recurrent | long memory (tried first when installed) | GRU cell with a linear readout and a direct gain; trains on a CUDA or Apple silicon GPU when there is one (`PLUGPRINT_TORCH_DEVICE` = auto, cpu, cuda or mps) |
 
 The 16x oversampler is four linear-phase half-band stages with at least 120 dB
 stop-band and an exact integer latency (71 samples at 48 kHz). The
@@ -29,8 +29,10 @@ by a factor of four and is also below a structure target (1e-5 for
 Wiener-Hammerstein, 1e-6 for level-dependent curves, because a model can
 meet the loose nonlinear ESR threshold while missing structure), when dev
 ESR improves by less than 10% over three rounds, or when the compute budget
-runs out. A fallback family (recurrent after level-dependent curves) is only
-tried while the best model so far misses the threshold with margin.
+runs out. A fallback family is only tried while the best model so far
+misses the threshold with margin. For level-dependent (long-memory) targets
+the recurrent family, when installed, runs first and its rounds share at most
+half the compute budget; the level-dependent curve families follow.
 
 Wiener-Hammerstein starts come from the quietest measured sweep: at -48 dBFS
 the target is nearly linear, so a rational fit recovers the poles and zeros
@@ -178,7 +180,8 @@ with less than a minute left or when the last round's duration would
 overrun it, and each round gets at most 80% of what is left:
 Wiener-Hammerstein fits stop their starts, knot adaptation, iterations and
 corner trials at that limit (keeping the best so far), recurrent fits stop
-their iterations, and level-dependent fits stop their detector polishes and
+their iterations (each recurrent round gets an equal part of what is left of
+the recurrent share, and its learning rate decays over that time), and level-dependent fits stop their detector polishes and
 keep the best point so far. The first round always runs, since a run
 without a model has nothing to examine, so a run can overrun by at most one
 round's overheads. Adaptive probe rounds share what is left equally and are

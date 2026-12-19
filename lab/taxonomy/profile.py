@@ -24,6 +24,7 @@ TOLERANCES = {
     "static_phase_deg": 0.5,
     "static_hysteresis_fs": 1e-3,       # rising vs falling transfer branches
     "long_memory_db": -40.0,            # history difference after a 100 ms guard
+    "borderline_memory_db": 10.0,       # this close to long_memory_db, both model kinds are tried
     "ir_tail_db": -60.0,
     "rate_magnitude_db": 0.05,
     "rate_harmonic_db": 0.1,
@@ -37,8 +38,10 @@ def _floor_margin(floor_db: float, minimum: float) -> float:
 
 
 # Leads shorter than this come from linear-phase filters ringing ahead of a
-# loud step's harmonics, not from a level detector that looks ahead.
-MIN_LOOKAHEAD_SAMPLES = 4
+# loud step's harmonics, or a fast compressor's onset, not from a level
+# detector that looks ahead (a real FET compressor led by 4 samples, a real
+# limiter by 9).
+MIN_LOOKAHEAD_SAMPLES = 8
 
 
 def _lookahead(m: Measurement) -> int:
@@ -117,6 +120,10 @@ def behaviour_profile(m: Measurement, tol: dict | None = None) -> dict:
         "linear": bool(linear),
         "memory": memory,
         "memory_seconds": round(float(memory_s), 4),
+        # A history difference near the long-memory line: the level-dependent
+        # and the static families are both scheduled.
+        "memory_borderline": bool(not linear and abs(hist["after_guard_db"] - t["long_memory_db"])
+                                  <= t["borderline_memory_db"]),
         "time_invariant": bool(time_invariant),
         "deterministic": bool(deterministic),
         "rate_dependent": bool(rate_dependent),

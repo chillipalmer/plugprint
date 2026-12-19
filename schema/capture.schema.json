@@ -164,6 +164,9 @@
           "type": "integer",
           "minimum": 0
         },
+        "memory_borderline": {
+          "type": "boolean"
+        },
         "headroom_ok": {
           "type": "boolean"
         },

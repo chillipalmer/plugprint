@@ -14,8 +14,9 @@ LONG = {"linear": False, "memory": "long", "memory_seconds": 1.0, "lookahead_sam
 def test_recurrent_runs_first_for_long_memory(monkeypatch):
     monkeypatch.setattr(rec, "available", lambda: True)
     families = [f for f, _ in refine.schedule(LONG, 48000)]
-    assert families[:2] == ["recurrent", "recurrent"]
-    assert "dynamic_curve" in families[2:]
+    assert families[0] == "recurrent" and families.count("recurrent") == 1
+    assert "dynamic_curve" in families[1:]
+    assert [f for f, _ in refine.schedule(LONG, 48000, quick=True)][:2] == ["recurrent", "recurrent"]
     # Full runs are bounded by time, not by a small step count.
     assert all(c.steps >= 20000 for f, c in refine.schedule(LONG, 48000) if f == "recurrent")
 
@@ -38,7 +39,8 @@ def test_pick_device(monkeypatch):
     monkeypatch.setenv(rec.DEVICE_ENV, "cpu")
     assert rec.pick_device() == "cpu"
     monkeypatch.setenv(rec.DEVICE_ENV, "auto")
-    assert rec.pick_device() in ("cpu", "cuda", "mps")
+    assert rec.pick_device() in ("cpu", "cuda")      # never mps unless asked
+    assert rec.pick_device("mps") == "mps"
     with pytest.raises(ValueError):
         rec.pick_device("tpu")
 
@@ -66,8 +68,8 @@ def _identity_rnn(hidden):
 
 
 def test_recurrent_rounds_share_half_the_budget(isolated_data_root, monkeypatch):
-    """Two recurrent rounds split half the budget between them; the curve
-    families still get the rest."""
+    """Two recurrent rounds (quick) split RECURRENT_SHARE of the budget; the
+    curve families still get the rest."""
     from dataclasses import replace
 
     from lab.capture import run_capture
@@ -94,6 +96,7 @@ def test_recurrent_rounds_share_half_the_budget(isolated_data_root, monkeypatch)
     monkeypatch.setattr(refine, "fixed_filter", lambda m: None)
     refine.refine(cap, budget_s=1000.0, quick=True, resume=False)
     assert order[:2] == ["recurrent", "recurrent"] and "dynamic_curve" in order
-    assert limits[0] == pytest.approx(250.0, rel=0.05)      # half of 500 s, two rounds
+    share = 1000.0 * refine.RECURRENT_SHARE
+    assert limits[0] == pytest.approx(share / 2, rel=0.05)      # two rounds
     # The first round finished at once, so the second may use the rest of the share.
-    assert 490.0 < limits[1] <= 1000.0 * refine.RECURRENT_SHARE
+    assert share - 10 < limits[1] <= share

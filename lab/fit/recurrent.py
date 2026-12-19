@@ -25,17 +25,14 @@ DEVICE_ENV = "PLUGPRINT_TORCH_DEVICE"
 
 def pick_device(want: str | None = None) -> str:
     """The device recurrent training runs on: `want`, else $PLUGPRINT_TORCH_DEVICE,
-    else "auto" (a CUDA GPU, then Apple silicon's GPU, then the CPU)."""
+    else "auto": a CUDA GPU, else the CPU. Apple silicon's GPU ("mps") is
+    only used when asked for: on this small model it trains about three
+    times slower than the CPU of the same machine."""
     import torch
 
     want = (want or os.environ.get(DEVICE_ENV) or "auto").lower()
     if want == "auto":
-        if torch.cuda.is_available():
-            return "cuda"
-        mps = getattr(torch.backends, "mps", None)
-        if mps is not None and mps.is_available():
-            return "mps"
-        return "cpu"
+        return "cuda" if torch.cuda.is_available() else "cpu"
     if want not in ("cpu", "cuda", "mps"):
         raise ValueError(f"unknown training device {want!r} (auto, cpu, cuda or mps)")
     return want

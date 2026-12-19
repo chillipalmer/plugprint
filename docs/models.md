@@ -8,7 +8,7 @@
 | Wiener-Hammerstein | nonlinear, static or short memory | per branch: FIR, cubic spline curve at 16x oversampling, FIR; one or two branches |
 | Level-dependent curve | nonlinear with long memory | peak or RMS level detector with attack and release, then a cubic spline surface F(x, level) = x * S(x, level) + D(level); optionally 16x oversampled |
 | Lookahead gain | long memory, and gain moves before the step that causes it | peak level over a window, a spline static gain in level, attack and release smoothing of the gain itself, applied to the input delayed by the lookahead |
-| Recurrent | long memory (tried first when installed) | GRU cell with a linear readout and a direct gain; trains on a CUDA or Apple silicon GPU when there is one (`PLUGPRINT_TORCH_DEVICE` = auto, cpu, cuda or mps) |
+| Recurrent | long memory (tried first when installed) | GRU cell with a linear readout and a direct gain; trains on a CUDA GPU when there is one, else the CPU; `PLUGPRINT_TORCH_DEVICE` = auto, cpu, cuda or mps (Apple silicon's GPU is slower than its CPU on this model, so only on request) |
 
 The 16x oversampler is four linear-phase half-band stages with at least 120 dB
 stop-band and an exact integer latency (71 samples at 48 kHz). The
@@ -31,8 +31,9 @@ meet the loose nonlinear ESR threshold while missing structure), when dev
 ESR improves by less than 10% over three rounds, or when the compute budget
 runs out. A fallback family is only tried while the best model so far
 misses the threshold with margin. For level-dependent (long-memory) targets
-the recurrent family, when installed, runs first and its rounds share at most
-half the compute budget; the level-dependent curve families follow.
+the recurrent family, when installed, runs first and may use up to 80% of
+the compute budget (one round in the full preset, two in quick); the
+level-dependent curve families follow.
 
 Wiener-Hammerstein starts come from the quietest measured sweep: at -48 dBFS
 the target is nearly linear, so a rational fit recovers the poles and zeros

@@ -36,8 +36,10 @@ STRUCTURE_ESR = 1e-5
 DYNAMIC_STRUCTURE_ESR = 1e-6
 # A round is not started with less than this much budget left.
 MIN_ROUND_S = 60.0
-# The share of the fit budget the recurrent rounds may use together.
-RECURRENT_SHARE = 0.5
+# The share of the fit budget the recurrent rounds may use together. The
+# recurrent family won most real level-dependent targets when it had time;
+# the curve families keep the rest.
+RECURRENT_SHARE = 0.8
 
 
 @dataclass
@@ -100,11 +102,15 @@ def schedule(profile: dict, fs: int, quick: bool = False, zero_dc: bool = False,
         if rec.available():
             # The learned model goes first: on real level-dependent targets it
             # fits best, and run last it was left minutes of a slow budget.
-            # Its rounds share RECURRENT_SHARE of the budget and are bounded
-            # by time, not steps (the step counts are ceilings).
-            steps = 300 if quick else 50000
-            rounds += [("recurrent", rec.RNNConfig(hidden=24, steps=steps, lr=2e-3, seed=1)),
-                       ("recurrent", rec.RNNConfig(hidden=32, steps=2 * steps, lr=1e-3, seed=2))]
+            # It gets RECURRENT_SHARE of the budget, bounded by time rather
+            # than steps (the step count is a ceiling). A full fit spends it
+            # on one round: a second, larger model starting from scratch did
+            # worse in the same time than the first one trained for longer.
+            if quick:
+                rounds += [("recurrent", rec.RNNConfig(hidden=24, steps=300, lr=2e-3, seed=1)),
+                           ("recurrent", rec.RNNConfig(hidden=32, steps=600, lr=1e-3, seed=2))]
+            else:
+                rounds += [("recurrent", rec.RNNConfig(hidden=24, steps=100000, lr=2e-3, seed=1))]
         lead = int(profile.get("lookahead_samples", 0))
         if lead > 0:
             # Gain moves before its cause: only a model that sees the input

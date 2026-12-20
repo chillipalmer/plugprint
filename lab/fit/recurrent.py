@@ -56,15 +56,16 @@ class RNNConfig:
     time_limit_s: float = 1800.0
     seed: int = 0
     device: str | None = None       # None: pick_device()
-    #: Each batch row is a stream that carries its state from one step's
-    #: window to the next (truncated backpropagation through time), so the
-    #: model learns from context much longer than a window: a compressor's
-    #: release can take seconds. A row restarts elsewhere at this rate per
-    #: step, or when its segment runs out.
-    restart: float = 1.0 / 32
-    #: Share of restarts that go to the loudest of several candidate places:
-    #: hard limiting and saturation live in the loud passages.
-    loud: float = 0.5
+    #: Each batch row can be a stream that carries its state from one
+    #: step's window to the next (truncated backpropagation through time),
+    #: restarting elsewhere at this rate per step or when its segment runs
+    #: out. 1.0 restarts every row every step (independent windows): on
+    #: real compressors streams gained nothing and cost the limiter 2-4x in
+    #: dev ESR, so independent windows are the default.
+    restart: float = 1.0
+    #: Share of restarts that go to the loudest of several candidate places
+    #: (0: uniform; on a real limiter loud sampling did not help).
+    loud: float = 0.0
     readout: str = "rest"
 
 

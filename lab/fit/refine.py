@@ -36,6 +36,12 @@ STRUCTURE_ESR = 1e-5
 DYNAMIC_STRUCTURE_ESR = 1e-6
 # A round is not started with less than this much budget left.
 MIN_ROUND_S = 60.0
+#: A round with no earlier round of its family to time it needs at least this
+#: much left (or this share of the budget, if less): a curve fit's last
+#: solves and the dev scoring run past its own time limit (a round started
+#: with 100 s left took 264 s on a real limiter).
+UNTIMED_MIN_S = 300.0
+UNTIMED_MIN_SHARE = 0.1
 # The share of the fit budget the recurrent rounds may use together. The
 # recurrent family won most real level-dependent targets when it had time;
 # the curve families keep the rest.
@@ -349,6 +355,11 @@ def refine(capture: Capture, budget_s: float = 7200.0, quick: bool = False, prog
             # round of the same family predicts that: a later round of
             # another family still starts, with what is left as its limit.
             say(f"round {i}: {family} skipped (its last round took {expect:.0f} s, {left:.0f} s left)")
+            budget_skipped = True
+            continue
+        if (best is not None and expect is None and family != "recurrent"
+                and left < min(UNTIMED_MIN_S, UNTIMED_MIN_SHARE * budget_s)):
+            say(f"round {i}: {family} skipped (no earlier round to time it, {left:.0f} s left)")
             budget_skipped = True
             continue
         cap = left * 0.8

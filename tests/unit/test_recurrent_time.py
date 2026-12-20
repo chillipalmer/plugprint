@@ -235,3 +235,43 @@ def test_rounds_before_the_recurrent_one_leave_it_its_share(isolated_data_root, 
     refine.refine(cap, budget_s=3000.0, quick=True, resume=False)
     assert limits["dynamic_curve"][0] == pytest.approx(3000.0 * (1 - refine.RECURRENT_SHARE))
     assert limits["recurrent"][0] >= 0.75 * 3000.0
+
+
+def test_an_untimed_round_needs_room(isolated_data_root, monkeypatch):
+    """A curve round with no earlier round of its family to time it does not
+    start in the last minutes: its closing solves run past its own limit."""
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    from lab.capture import run_capture
+    from lab.dataset import DatasetConfig
+    from lab.measure import MeasureConfig
+    from lab.render import open_backend
+    cfg = replace(DatasetConfig.preset("quick"), train_s=6.0, dev_s=3.0, test_s=3.0, diag_s=3.0)
+    cap = run_capture(open_backend("benchmark", "B12"), MeasureConfig.preset("quick"), cfg)
+    now = [0.0]
+    ran = []
+
+    def fit_rec(train, fs, c, init=None, progress=None):
+        ran.append("recurrent")
+        now[0] += 2850.0                      # leaves less than UNTIMED_MIN_S
+        m = _identity_rnn(c.hidden)
+        m.skip = np.array([0.5])
+        return m
+
+    def fit_dyn(*a, **k):
+        ran.append("dynamic_curve")
+        raise AssertionError("an untimed curve round started with too little time left")
+
+    monkeypatch.setattr(refine, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    monkeypatch.setattr(rec, "available", lambda: True)
+    monkeypatch.setattr(rec, "fit_recurrent", fit_rec)
+    monkeypatch.setattr(refine, "fit_dynamic", fit_dyn)
+    monkeypatch.setattr(refine, "fixed_filter", lambda m: None)
+    monkeypatch.setattr(refine.aliasing, "supports_variants", lambda m: False)
+    monkeypatch.setattr(refine, "schedule", lambda *a, **k: [
+        ("recurrent", rec.RNNConfig(hidden=4)), ("dynamic_curve", refine.DynConfig())])
+    seen = []
+    refine.refine(cap, budget_s=3000.0, quick=True, resume=False, progress=seen.append)
+    assert ran == ["recurrent"]
+    assert any("no earlier round to time it" in s for s in seen)

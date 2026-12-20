@@ -54,6 +54,16 @@ class RNNConfig:
     time_limit_s: float = 1800.0
     seed: int = 0
     device: str | None = None       # None: pick_device()
+    #: Each batch row is a stream that carries its state from one step's
+    #: window to the next (truncated backpropagation through time), so the
+    #: model learns from context much longer than a window: a compressor's
+    #: release can take seconds. A row restarts elsewhere at this rate per
+    #: step, or when its segment runs out.
+    restart: float = 1.0 / 32
+    #: Share of restarts that go to the loudest of several candidate places:
+    #: hard limiting and saturation live in the loud passages.
+    loud: float = 0.5
+    readout: str = "even"
 
 
 def fit_recurrent(train_pairs, sample_rate: int, cfg: RNNConfig, init: RecurrentModel | None = None,
@@ -66,6 +76,8 @@ def fit_recurrent(train_pairs, sample_rate: int, cfg: RNNConfig, init: Recurrent
     xs = [x.astype(np.float32) for x, _, _ in train_pairs]
     ys = [y.astype(np.float32) for _, y, _ in train_pairs]
 
+    readout = init.readout if init is not None else cfg.readout
+
     class Net(torch.nn.Module):
         def __init__(self):
             super().__init__()
@@ -75,10 +87,11 @@ def fit_recurrent(train_pairs, sample_rate: int, cfg: RNNConfig, init: Recurrent
             torch.nn.init.zeros_(self.out.bias)
             self.skip = torch.nn.Parameter(torch.ones(1))
 
-        def forward(self, x):
-            h, _ = self.gru(torch.cat([x, x * x], dim=-1))
+        def forward(self, x, h0=None):
+            h, hn = self.gru(torch.cat([x, x * x], dim=-1), h0)
             ro = self.out(h)
-            return self.skip * x + ro[..., :1] + x * ro[..., 1:]
+            first = ro[..., :1] if readout == "additive" else x * x * ro[..., :1]
+            return self.skip * x + first + x * ro[..., 1:], hn
 
     device = pick_device(cfg.device)
     if device != "cpu":
@@ -101,7 +114,8 @@ def fit_recurrent(train_pairs, sample_rate: int, cfg: RNNConfig, init: Recurrent
     opt = torch.optim.Adam(net.parameters(), lr=cfg.lr)
     good = copy.deepcopy(net.state_dict())      # last weights known to be finite
     peak_lr, bad, bad_total = cfg.lr, 0, 0
-    total = cfg.seq + cfg.warm
+    streams = _Streams(xs, ys, cfg, rng)
+    h = torch.zeros((1, cfg.batch, cfg.hidden), device=device)
     start_time = time.monotonic()
     step = 0
     for step in range(1, cfg.steps + 1):
@@ -111,17 +125,16 @@ def fit_recurrent(train_pairs, sample_rate: int, cfg: RNNConfig, init: Recurrent
         lr = peak_lr / 20 + (peak_lr - peak_lr / 20) * 0.5 * (1 + math.cos(math.pi * min(frac, 1.0)))
         for group in opt.param_groups:
             group["lr"] = lr
-        bx = np.empty((cfg.batch, total, 1), np.float32)
-        by = np.empty((cfg.batch, total, 1), np.float32)
-        for i in range(cfg.batch):
-            k = int(rng.integers(len(xs)))
-            s = int(rng.integers(0, len(xs[k]) - total))
-            bx[i, :, 0] = xs[k][s:s + total]
-            by[i, :, 0] = ys[k][s:s + total]
+        bx, by, bm, fresh = streams.next()
+        if fresh.any():
+            h = h.clone()
+            h[:, torch.from_numpy(fresh).to(device)] = 0.0
         tx, ty = torch.from_numpy(bx).to(device), torch.from_numpy(by).to(device)
-        pred = net(tx)
-        e = (pred - ty)[:, cfg.warm:]
-        loss = (e ** 2).sum() / ((ty[:, cfg.warm:] ** 2).sum() + 1e-9)
+        tm = torch.from_numpy(bm).to(device)
+        pred, hn = net(tx, h)
+        h = hn.detach()
+        e = (pred - ty) * tm
+        loss = (e ** 2).sum() / (((ty * tm) ** 2).sum() + 1e-9)
         opt.zero_grad()
         loss.backward()
         norm = torch.nn.utils.clip_grad_norm_(net.parameters(), 1.0)
@@ -132,6 +145,8 @@ def fit_recurrent(train_pairs, sample_rate: int, cfg: RNNConfig, init: Recurrent
             bad += 1
             bad_total += 1
             net.load_state_dict(good)
+            h = torch.zeros_like(h)
+            streams.restart_all()
             peak_lr /= 2
             opt = torch.optim.Adam(net.parameters(), lr=peak_lr)
             say(f"recurrent step {step}: non-finite loss or gradient; back to the last finite weights, "
@@ -159,7 +174,67 @@ def fit_recurrent(train_pairs, sample_rate: int, cfg: RNNConfig, init: Recurrent
     g = net.gru
     d = lambda t: t.detach().double().numpy().copy()
     return RecurrentModel(sample_rate, d(g.weight_ih_l0), d(g.weight_hh_l0), d(g.bias_ih_l0), d(g.bias_hh_l0),
-                          d(net.out.weight), d(net.out.bias), d(net.skip))
+                          d(net.out.weight), d(net.out.bias), d(net.skip), readout=readout)
+
+
+class _Streams:
+    """Training windows for each batch row. A row continues from where its
+    last window ended (its state carried over) until it restarts: at random,
+    or at the end of its segment. A restarted row's window starts `warm`
+    samples early and those are not scored, as the state settles."""
+
+    def __init__(self, xs, ys, cfg, rng):
+        self.xs, self.ys, self.cfg, self.rng = xs, ys, cfg, rng
+        self.total = cfg.seq + cfg.warm
+        usable = [i for i, x in enumerate(xs) if len(x) > self.total]
+        if not usable:
+            raise ValueError("training segments are shorter than one window")
+        self.usable = usable
+        lengths = np.array([len(xs[i]) - self.total for i in usable], np.float64)
+        self.p = lengths / lengths.sum()
+        self.k = np.zeros(cfg.batch, int)
+        self.pos = np.zeros(cfg.batch, int)
+        self.restart_all()
+
+    def restart_all(self):
+        self.live = np.zeros(self.cfg.batch, bool)
+
+    def _place(self):
+        k = self.usable[int(self.rng.choice(len(self.usable), p=self.p))]
+        tries = 4 if self.rng.random() < self.cfg.loud else 1
+        best = None
+        for _ in range(tries):
+            kk = k if best is None else self.usable[int(self.rng.choice(len(self.usable), p=self.p))]
+            s = int(self.rng.integers(0, len(self.xs[kk]) - self.total))
+            span = self.ys[kk][s:s + self.total]
+            rms = float(np.mean(span.astype(np.float64) ** 2))
+            if best is None or rms > best[0]:
+                best = (rms, kk, s)
+        return best[1], best[2]
+
+    def next(self):
+        cfg, n = self.cfg, self.cfg.batch
+        bx = np.zeros((n, self.total, 1), np.float32)
+        by = np.zeros((n, self.total, 1), np.float32)
+        bm = np.zeros((n, self.total, 1), np.float32)
+        fresh = np.zeros(n, bool)
+        for i in range(n):
+            if (not self.live[i] or self.rng.random() < cfg.restart
+                    or self.pos[i] + self.total > len(self.xs[self.k[i]])):
+                self.k[i], self.pos[i] = self._place()
+                self.live[i] = True
+                fresh[i] = True
+                a, b = self.pos[i], self.pos[i] + self.total
+                bm[i, cfg.warm:, 0] = 1.0
+            else:
+                # A continuing row: its state is already settled, so the
+                # whole window is scored.
+                a, b = self.pos[i], self.pos[i] + self.total
+                bm[i, :, 0] = 1.0
+            bx[i, :, 0] = self.xs[self.k[i]][a:b]
+            by[i, :, 0] = self.ys[self.k[i]][a:b]
+            self.pos[i] = b
+        return bx, by, bm, fresh
 
 
 def _gpu_check(net_cls, device: str) -> None:
@@ -169,4 +244,4 @@ def _gpu_check(net_cls, device: str) -> None:
 
     net = net_cls().to(device)
     x = torch.zeros((1, 8, 1), device=device)
-    net(x).sum().backward()
+    net(x)[0].sum().backward()

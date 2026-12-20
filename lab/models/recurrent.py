@@ -1,11 +1,15 @@
 """Small recurrent model for stateful targets.
 
 A GRU cell sees the input and its square. Two linear readouts of the state
-give an additive term and a gain on the input, plus a learned direct path:
+give an even term and a gain on the input, plus a learned direct path:
 
-    y = skip * x + (w_add . h + b_add) + x * (w_gain . h + b_gain)
+    y = skip * x + x^2 * (w_even . h + b_even) + x * (w_gain . h + b_gain)
 
-The gain readout suits level-dependent effects such as compressors. Playback
+The gain readout suits level-dependent effects such as compressors; the even
+term carries even harmonics and the DC they bring. Silence in gives silence
+out whatever the state, so a clone cannot drift or hum on its own.
+(Packages from before this readout used an additive term, w_add . h + b_add,
+in place of the even one; they load and play as they were fitted.) Playback
 is plain NumPy in float64, so packages load and render without the training
 framework installed."""
 from __future__ import annotations
@@ -15,6 +19,9 @@ import numpy as np
 from .base import Model
 
 
+READOUTS = ("even", "additive")
+
+
 def _sigmoid(v):
     return 1.0 / (1.0 + np.exp(-v))
 
@@ -22,13 +29,16 @@ def _sigmoid(v):
 class RecurrentModel(Model):
     family = "recurrent"
 
-    def __init__(self, sample_rate: int, w_ih, w_hh, b_ih, b_hh, w_out, b_out, skip):
+    def __init__(self, sample_rate: int, w_ih, w_hh, b_ih, b_hh, w_out, b_out, skip, readout: str = "even"):
         super().__init__(sample_rate)
+        if readout not in READOUTS:
+            raise ValueError(f"unknown recurrent readout {readout!r}")
+        self.readout = readout
         self.w_ih = np.asarray(w_ih, np.float64)      # (3H, 2): inputs x and x^2
         self.w_hh = np.asarray(w_hh, np.float64)      # (3H, H)
         self.b_ih = np.asarray(b_ih, np.float64)      # (3H,)
         self.b_hh = np.asarray(b_hh, np.float64)
-        self.w_out = np.asarray(w_out, np.float64)    # (2, H): additive and gain readouts
+        self.w_out = np.asarray(w_out, np.float64)    # (2, H): even (or additive) and gain readouts
         self.b_out = np.asarray(b_out, np.float64)    # (2,)
         self.skip = np.asarray(skip, np.float64)      # (1,)
         self.hidden = self.w_hh.shape[1]
@@ -55,10 +65,11 @@ class RecurrentModel(Model):
             states[n] = h
         self.h = h
         ro = states @ self.w_out.T + self.b_out
-        return self.skip[0] * x + ro[:, 0] + x * ro[:, 1]
+        first = ro[:, 0] if self.readout == "additive" else x * x * ro[:, 0]
+        return self.skip[0] * x + first + x * ro[:, 1]
 
     def config(self):
-        return {"hidden": int(self.hidden), "cell": "gru"}
+        return {"hidden": int(self.hidden), "cell": "gru", "readout": self.readout}
 
     def tensors(self):
         return {"w_ih": self.w_ih, "w_hh": self.w_hh, "b_ih": self.b_ih, "b_hh": self.b_hh,
@@ -72,4 +83,4 @@ class RecurrentModel(Model):
         for k, s in shapes.items():
             if tensors[k].shape != s:
                 raise ValueError(f"recurrent tensor {k} has shape {tensors[k].shape}, expected {s}")
-        return cls(sample_rate, **{k: tensors[k] for k in shapes})
+        return cls(sample_rate, **{k: tensors[k] for k in shapes}, readout=config.get("readout", "additive"))

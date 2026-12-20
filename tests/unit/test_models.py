@@ -49,9 +49,11 @@ def _rnn(hidden=4, seed=0):
                           rng.normal(0, .5, (2, hidden)), rng.normal(0, .1, 2), np.ones(1))
 
 
-def test_recurrent_numpy_matches_training_framework():
+@pytest.mark.parametrize("readout", ["even", "additive"])
+def test_recurrent_numpy_matches_training_framework(readout):
     torch = pytest.importorskip("torch")
     m = _rnn()
+    m.readout = readout
     gru = torch.nn.GRU(2, 4, batch_first=True).double()
     with torch.no_grad():
         gru.weight_ih_l0.copy_(torch.tensor(m.w_ih))
@@ -62,7 +64,8 @@ def test_recurrent_numpy_matches_training_framework():
     with torch.no_grad():
         h, _ = gru(torch.tensor(np.stack([x, x * x], axis=1)).view(1, -1, 2))
     ro = h[0].numpy() @ m.w_out.T + m.b_out
-    want = m.skip[0] * x + ro[:, 0] + x * ro[:, 1]
+    first = ro[:, 0] if readout == "additive" else x * x * ro[:, 0]
+    want = m.skip[0] * x + first + x * ro[:, 1]
     assert np.max(np.abs(m.process(x, block=64) - want)) < 1e-10
 
 
@@ -132,3 +135,19 @@ def test_corner_knots_fit_a_hard_clip():
     unit = dsp.corner_unit_knots(dsp.warped_unit_knots(n), [-0.35 / r, 0.35 / r])
     dsp.check_unit_knots(unit, n)
     assert fit(unit)[1] < 1e-3 * err
+
+
+def test_recurrent_even_readout_is_silent_in_silence():
+    """The even readout cannot put out anything without input, whatever the
+    state: no drift or hum after a loud passage."""
+    m = _rnn()
+    loud = np.random.default_rng(5).standard_normal(4000)
+    m.process(loud, block=512)
+    assert np.all(m.process(np.zeros(2000), block=512) == 0.0)
+
+
+def test_old_recurrent_packages_keep_the_additive_readout():
+    m = _rnn()
+    cfg = {k: v for k, v in m.config().items() if k != "readout"}
+    old = RecurrentModel.from_parts(48000, cfg, m.tensors())
+    assert old.readout == "additive"

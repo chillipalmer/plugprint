@@ -25,6 +25,8 @@ ATTACK_GRID_S = (0.0005, 0.001, 0.002, 0.005, 0.01, 0.02, 0.05)
 RELEASE_GRID_S = tuple(float(v) for v in np.geomspace(0.002, 1.0, 35))
 OS_POLISH_ITER = 16
 POLISH_STARTS = 3
+GRID_SHARE = 0.4        # of the time limit for the detector grid
+GRID_MIN_POINTS = 24    # grid points scored whatever the time limit
 RANGE_HEADROOM = 1.25
 LEVEL_SPAN_DB = 60.0
 # Levels below this percentile of the training levels share the lowest knot:
@@ -352,12 +354,19 @@ def fit_dynamic(train_pairs, sample_rate: int, cfg: DynConfig, progress=None,
     # back by the model latency (the pairs are delayed by it).
     lat = spec.latency if spec else 0
     base = [(x[:len(x) - lat], y[lat:], m[lat:]) for x, y, m in search] if lat else search
+    # Coarse points first (every fourth release, then every second, then the
+    # rest), so a short time limit still leaves a grid that spans the range.
+    points = [(power, ta, tr) for power in (1, 2)
+              for ta, tr in itertools.product(ATTACK_GRID_S, RELEASE_GRID_S) if ta <= tr]
+    points.sort(key=lambda p_: (0 if RELEASE_GRID_S.index(p_[2]) % 4 == 0 else
+                                1 if RELEASE_GRID_S.index(p_[2]) % 2 == 0 else 2, p_[2], p_[1], p_[0]))
+    grid_end = time.monotonic() + GRID_SHARE * cfg.time_limit_s
     scores = []
-    for power in (1, 2):
-        for ta, tr in itertools.product(ATTACK_GRID_S, RELEASE_GRID_S):
-            if ta > tr:
-                continue
-            scores.append((_base_rate_score(base, power, ta, tr, cfg, fs, r), power, ta, tr))
+    for i, (power, ta, tr) in enumerate(points):
+        if i >= GRID_MIN_POINTS and time.monotonic() > grid_end:
+            say(f"dynamic grid stopped at {i} of {len(points)} points (time limit)")
+            break
+        scores.append((_base_rate_score(base, power, ta, tr, cfg, fs, r), power, ta, tr))
     scores.sort()
     best = scores[0]
     say(f"dynamic grid: power {best[1]}, attack {best[2] * 1e3:.1f} ms, release {best[3] * 1e3:.1f} ms, "
@@ -408,7 +417,7 @@ def fit_dynamic(train_pairs, sample_rate: int, cfg: DynConfig, progress=None,
         return tried[d]
 
     coarse = sorted({int(round(v)) for v in np.linspace(0, spec.latency, 5)}, key=score)[0]
-    for step in (8, 4, 2, 1):
+    for step in ((8, 4, 2, 1) if time.monotonic() < deadline else ()):
         for d in (coarse - step, coarse + step):
             if 0 <= d <= spec.latency and score(d) < score(coarse):
                 coarse = d
@@ -444,7 +453,7 @@ def fit_dynamic(train_pairs, sample_rate: int, cfg: DynConfig, progress=None,
     # The base-rate polish can drift, since that surface cannot match an
     # oversampled target exactly; keep the grid point if it is better here.
     best = next(sc for sc in scores if sc[1] == power)
-    grid_esr = os_score(power, best[2], best[3])
+    grid_esr = os_score(power, best[2], best[3]) if time.monotonic() < deadline else np.inf
     if grid_esr < e0:
         ta, tr = best[2], best[3]
         lo, hi = _range(data, power, ta, tr, fs)
@@ -461,7 +470,8 @@ def fit_dynamic(train_pairs, sample_rate: int, cfg: DynConfig, progress=None,
     # and at the base rate try the grid detector as well as the polished one.
     shifted = [(x[:len(x) - lat], y[lat:], m[lat:]) for x, y, m in data]
     base_best = None
-    for bta, btr in {(ta, tr), (polish_ta, polish_tr), (best[2], best[3])}:
+    tries = [(ta, tr)] + ([(polish_ta, polish_tr), (best[2], best[3])] if time.monotonic() < deadline else [])
+    for bta, btr in dict.fromkeys(tries):
         blo, bhi = _range(shifted, power, bta, btr, fs)
         esr1 = _solve(_base_rows(shifted, power, bta, btr, cfg, fs, r, blo, bhi), cfg.input_coefs, cfg.level_coefs, _shape(cfg))[1]
         if base_best is None or esr1 < base_best[0]:

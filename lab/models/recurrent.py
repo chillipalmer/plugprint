@@ -1,16 +1,17 @@
 """Small recurrent model for stateful targets.
 
 A GRU cell sees the input and its square. Two linear readouts of the state
-give an even term and a gain on the input, plus a learned direct path:
+give an additive term and a gain on the input, plus a learned direct path:
 
-    y = skip * x + x^2 * (w_even . h + b_even) + x * (w_gain . h + b_gain)
+    y = skip * x + w_add . (h - h_rest) + x * (w_gain . h + b_gain)
 
-The gain readout suits level-dependent effects such as compressors; the even
-term carries even harmonics and the DC they bring. Silence in gives silence
-out whatever the state, so a clone cannot drift or hum on its own.
-(Packages from before this readout used an additive term, w_add . h + b_add,
-in place of the even one; they load and play as they were fitted.) Playback
-is plain NumPy in float64, so packages load and render without the training
+h_rest is the state the cell settles to in silence (from a zero state), so
+silence in gives silence out once the state has settled: a clone cannot hum
+or keep a DC offset on its own, yet the additive term still lets it shift
+phase and ring like a filter. Earlier readouts load and play as they were
+fitted: "additive" (w_add . h + b_add, which could drift) and "even"
+(x^2 * (w . h + b), silent but unable to shift phase). Playback is plain
+NumPy in float64, so packages load and render without the training
 framework installed."""
 from __future__ import annotations
 
@@ -19,17 +20,42 @@ import numpy as np
 from .base import Model
 
 
-READOUTS = ("even", "additive")
+READOUTS = ("rest", "even", "additive")
+REST_MAX_STEPS = 200_000
+REST_TOL = 1e-12
 
 
 def _sigmoid(v):
     return 1.0 / (1.0 + np.exp(-v))
 
 
+def gru_step_silent(h, w_hh, b_ih, b_hh):
+    """One GRU step with zero input."""
+    H = len(h)
+    gh = w_hh @ h + b_hh
+    r = _sigmoid(b_ih[:H] + gh[:H])
+    z = _sigmoid(b_ih[H:2 * H] + gh[H:2 * H])
+    c = np.tanh(b_ih[2 * H:] + r * gh[2 * H:])
+    return (1.0 - z) * c + z * h
+
+
+def rest_state(w_hh, b_ih, b_hh, h=None, max_steps: int = REST_MAX_STEPS, tol: float = REST_TOL):
+    """The state a GRU settles to in silence, from `h` (default zero).
+    Returns (state, settled)."""
+    w_hh, b_ih, b_hh = (np.asarray(a, np.float64) for a in (w_hh, b_ih, b_hh))
+    h = np.zeros(w_hh.shape[1]) if h is None else np.asarray(h, np.float64)
+    for _ in range(max_steps):
+        nxt = gru_step_silent(h, w_hh, b_ih, b_hh)
+        if np.max(np.abs(nxt - h)) < tol:
+            return nxt, True
+        h = nxt
+    return h, False
+
+
 class RecurrentModel(Model):
     family = "recurrent"
 
-    def __init__(self, sample_rate: int, w_ih, w_hh, b_ih, b_hh, w_out, b_out, skip, readout: str = "even"):
+    def __init__(self, sample_rate: int, w_ih, w_hh, b_ih, b_hh, w_out, b_out, skip, readout: str = "rest"):
         super().__init__(sample_rate)
         if readout not in READOUTS:
             raise ValueError(f"unknown recurrent readout {readout!r}")
@@ -38,10 +64,12 @@ class RecurrentModel(Model):
         self.w_hh = np.asarray(w_hh, np.float64)      # (3H, H)
         self.b_ih = np.asarray(b_ih, np.float64)      # (3H,)
         self.b_hh = np.asarray(b_hh, np.float64)
-        self.w_out = np.asarray(w_out, np.float64)    # (2, H): even (or additive) and gain readouts
+        self.w_out = np.asarray(w_out, np.float64)    # (2, H): additive (or even) and gain readouts
         self.b_out = np.asarray(b_out, np.float64)    # (2,)
         self.skip = np.asarray(skip, np.float64)      # (1,)
         self.hidden = self.w_hh.shape[1]
+        self.h_rest = (rest_state(self.w_hh, self.b_ih, self.b_hh)[0] if readout == "rest"
+                       else np.zeros(self.hidden))
         self.reset()
 
     def reset(self):
@@ -65,7 +93,12 @@ class RecurrentModel(Model):
             states[n] = h
         self.h = h
         ro = states @ self.w_out.T + self.b_out
-        first = ro[:, 0] if self.readout == "additive" else x * x * ro[:, 0]
+        if self.readout == "rest":
+            first = (states - self.h_rest) @ self.w_out[0]
+        elif self.readout == "additive":
+            first = ro[:, 0]
+        else:
+            first = x * x * ro[:, 0]
         return self.skip[0] * x + first + x * ro[:, 1]
 
     def config(self):

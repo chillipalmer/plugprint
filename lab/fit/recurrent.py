@@ -11,6 +11,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from ..models import RecurrentModel
+from ..models.recurrent import rest_state
 
 
 def available() -> bool:
@@ -25,6 +26,7 @@ DEVICE_ENV = "PLUGPRINT_TORCH_DEVICE"
 #: Consecutive diverged steps (each restarting from the last finite weights
 #: at half the learning rate) before training gives up.
 MAX_BAD_STEPS = 8
+REST_TRACK_STEPS = 64     # silent steps per training step that track the rest state
 
 
 def pick_device(want: str | None = None) -> str:
@@ -63,7 +65,7 @@ class RNNConfig:
     #: Share of restarts that go to the loudest of several candidate places:
     #: hard limiting and saturation live in the loud passages.
     loud: float = 0.5
-    readout: str = "even"
+    readout: str = "rest"
 
 
 def fit_recurrent(train_pairs, sample_rate: int, cfg: RNNConfig, init: RecurrentModel | None = None,
@@ -86,11 +88,27 @@ def fit_recurrent(train_pairs, sample_rate: int, cfg: RNNConfig, init: Recurrent
             torch.nn.init.zeros_(self.out.weight)
             torch.nn.init.zeros_(self.out.bias)
             self.skip = torch.nn.Parameter(torch.ones(1))
+            # The state the cell settles to in silence ("rest" readout):
+            # tracked during training without gradient, warm-started from
+            # its last value, and computed exactly for the exported model.
+            self.register_buffer("h_rest", torch.zeros(cfg.hidden))
+
+        def track_rest(self, steps=REST_TRACK_STEPS):
+            g = self.gru
+            d = lambda t: t.detach().double().cpu().numpy()
+            h, _ = rest_state(d(g.weight_hh_l0), d(g.bias_ih_l0), d(g.bias_hh_l0), d(self.h_rest), max_steps=steps)
+            if np.all(np.isfinite(h)):
+                self.h_rest.copy_(torch.from_numpy(h).to(self.h_rest))
 
         def forward(self, x, h0=None):
             h, hn = self.gru(torch.cat([x, x * x], dim=-1), h0)
             ro = self.out(h)
-            first = ro[..., :1] if readout == "additive" else x * x * ro[..., :1]
+            if readout == "rest":
+                first = (h - self.h_rest) @ self.out.weight[:1].T
+            elif readout == "additive":
+                first = ro[..., :1]
+            else:
+                first = x * x * ro[..., :1]
             return self.skip * x + first + x * ro[..., 1:], hn
 
     device = pick_device(cfg.device)
@@ -110,6 +128,7 @@ def fit_recurrent(train_pairs, sample_rate: int, cfg: RNNConfig, init: Recurrent
             net.out.weight.copy_(torch.tensor(init.w_out))
             net.out.bias.copy_(torch.tensor(init.b_out))
             net.skip.copy_(torch.tensor(init.skip))
+            net.h_rest.copy_(torch.tensor(init.h_rest))
     net = net.to(device)
     opt = torch.optim.Adam(net.parameters(), lr=cfg.lr)
     good = copy.deepcopy(net.state_dict())      # last weights known to be finite
@@ -131,6 +150,8 @@ def fit_recurrent(train_pairs, sample_rate: int, cfg: RNNConfig, init: Recurrent
             h[:, torch.from_numpy(fresh).to(device)] = 0.0
         tx, ty = torch.from_numpy(bx).to(device), torch.from_numpy(by).to(device)
         tm = torch.from_numpy(bm).to(device)
+        if readout == "rest":
+            net.track_rest()
         pred, hn = net(tx, h)
         h = hn.detach()
         e = (pred - ty) * tm

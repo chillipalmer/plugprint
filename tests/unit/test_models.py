@@ -42,18 +42,17 @@ def test_fir_model_block_invariant():
     assert np.max(np.abs(a - np.convolve(x, h)[:4000])) < 1e-10
 
 
-def _rnn(hidden=4, seed=0):
+def _rnn(hidden=4, seed=0, readout="rest"):
     rng = np.random.default_rng(seed)
     return RecurrentModel(48000, rng.normal(0, .5, (3 * hidden, 2)), rng.normal(0, .5, (3 * hidden, hidden)),
                           rng.normal(0, .1, 3 * hidden), rng.normal(0, .1, 3 * hidden),
-                          rng.normal(0, .5, (2, hidden)), rng.normal(0, .1, 2), np.ones(1))
+                          rng.normal(0, .5, (2, hidden)), rng.normal(0, .1, 2), np.ones(1), readout=readout)
 
 
-@pytest.mark.parametrize("readout", ["even", "additive"])
+@pytest.mark.parametrize("readout", ["rest", "even", "additive"])
 def test_recurrent_numpy_matches_training_framework(readout):
     torch = pytest.importorskip("torch")
-    m = _rnn()
-    m.readout = readout
+    m = _rnn(readout=readout)
     gru = torch.nn.GRU(2, 4, batch_first=True).double()
     with torch.no_grad():
         gru.weight_ih_l0.copy_(torch.tensor(m.w_ih))
@@ -64,7 +63,8 @@ def test_recurrent_numpy_matches_training_framework(readout):
     with torch.no_grad():
         h, _ = gru(torch.tensor(np.stack([x, x * x], axis=1)).view(1, -1, 2))
     ro = h[0].numpy() @ m.w_out.T + m.b_out
-    first = ro[:, 0] if readout == "additive" else x * x * ro[:, 0]
+    first = {"additive": ro[:, 0], "even": x * x * ro[:, 0],
+             "rest": (h[0].numpy() - m.h_rest) @ m.w_out[0]}[readout]
     want = m.skip[0] * x + first + x * ro[:, 1]
     assert np.max(np.abs(m.process(x, block=64) - want)) < 1e-10
 
@@ -137,10 +137,30 @@ def test_corner_knots_fit_a_hard_clip():
     assert fit(unit)[1] < 1e-3 * err
 
 
+def test_recurrent_rest_readout_settles_to_silence():
+    """After a loud passage the state returns to its rest point in silence,
+    and so does the output, although the additive term is free to ring."""
+    from lab.models.recurrent import rest_state
+    m = _rnn()
+    assert rest_state(m.w_hh, m.b_ih, m.b_hh)[1]
+    m.process(np.zeros(500), block=512)
+    loud = np.random.default_rng(5).standard_normal(4000)
+    m.process(loud, block=512)
+    tail = m.process(np.zeros(4000), block=512)
+    assert np.any(tail[:10] != 0.0)
+    assert np.max(np.abs(tail[-500:])) < 1e-9
+
+
+def test_recurrent_rest_readout_is_the_default_for_training():
+    from lab.fit.recurrent import RNNConfig
+    assert RNNConfig().readout == "rest"
+    assert _rnn().config()["readout"] == "rest"
+
+
 def test_recurrent_even_readout_is_silent_in_silence():
     """The even readout cannot put out anything without input, whatever the
     state: no drift or hum after a loud passage."""
-    m = _rnn()
+    m = _rnn(readout="even")
     loud = np.random.default_rng(5).standard_normal(4000)
     m.process(loud, block=512)
     assert np.all(m.process(np.zeros(2000), block=512) == 0.0)

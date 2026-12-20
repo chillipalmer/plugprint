@@ -38,7 +38,9 @@ one lookahead gain round runs first when a lookahead was measured, then
 one level-dependent curve round (cheap, and enough for a plain
 compressor), then the recurrent family when installed, which may use up to 80%
 of the compute budget (one round in the full preset, two in quick), then the
-remaining rounds.
+remaining rounds. The rounds before the recurrent one share at most the
+other 20% between them, so a slow first curve round on a real plugin cannot
+halve the recurrent model's training.
 
 Wiener-Hammerstein starts come from the quietest measured sweep: at -48 dBFS
 the target is nearly linear, so a rational fit recovers the poles and zeros

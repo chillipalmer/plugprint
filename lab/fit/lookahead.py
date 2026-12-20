@@ -542,10 +542,13 @@ def _final(data, d, w, ta, tr, cfg, fs, say, deadline):
         return ta, tr, best
 
     best = shapes(ta, tr)
+    kept = None      # the best state seen: a move can end worse than where it started
     for i in range(NEIGHBOUR_ROUNDS + 1):
         if time.monotonic() > deadline:
             break
         ta, tr, best = polish(ta, tr, best)
+        if kept is None or best[0] < kept[0][0]:
+            kept = (best, d, w, ta, tr, full)
         if i == NEIGHBOUR_ROUNDS or time.monotonic() > deadline:
             break
         if i == 0:
@@ -563,6 +566,8 @@ def _final(data, d, w, ta, tr, cfg, fs, say, deadline):
         full = _Problem(data, d, w, ke)
         lvl = np.linspace(full.lo, full.hi, 2001)
         best = shapes(ta, tr)
+    if kept is not None and kept[0][0] < best[0]:
+        best, d, w, ta, tr, full = kept
     esr, coef, unit, gain_db = best
     return LookaheadGainModel(fs, lookahead=d, window=w, attack_s=ta, release_s=tr, level_lo=full.lo,
                               level_hi=full.hi, coef=coef, level_unit=unit, gain_db=gain_db)

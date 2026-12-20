@@ -304,7 +304,8 @@ def refine(capture: Capture, budget_s: float = 7200.0, quick: bool = False, prog
                               "finished": finished, "stop_reason": result.stop_reason,
                               "budget_exhausted": result.budget_exhausted, "stalled": result.stalled,
                               "skip_family": skip_family, "stall_from": stall_from, "authentic": authentic,
-                              "recurrent_s": recurrent_s, "family_times": family_times})
+                              "recurrent_s": recurrent_s, "family_times": family_times,
+                              "before_recurrent_s": before_recurrent_s})
 
     authentic = state.get("authentic") if state else None
     if start is not None and aliasing.supports_variants(start):
@@ -315,6 +316,7 @@ def refine(capture: Capture, budget_s: float = 7200.0, quick: bool = False, prog
     skip_family = state.get("skip_family") if state else None
     recurrent_s = float(state.get("recurrent_s", 0.0)) if state else 0.0
     family_times: dict = dict(state.get("family_times", {})) if state else {}
+    before_recurrent_s = float(state.get("before_recurrent_s", 0.0)) if state else 0.0
     budget_skipped = False
     stall_from = int(state.get("stall_from", 0)) if state else 0
     for i, (family, cfg) in enumerate(rounds, 1):
@@ -349,6 +351,18 @@ def refine(capture: Capture, budget_s: float = 7200.0, quick: bool = False, prog
             say(f"round {i}: {family} skipped (its last round took {expect:.0f} s, {left:.0f} s left)")
             budget_skipped = True
             continue
+        cap = left * 0.8
+        ahead = family != "recurrent" and skip_family != "recurrent" and any(
+            f == "recurrent" for f, _ in rounds[i:])
+        if ahead:
+            # Rounds that run before the recurrent one share what the
+            # recurrent share leaves: a slow first curve round on a real
+            # compressor otherwise halved the recurrent model's training.
+            room = budget_s * (1.0 - RECURRENT_SHARE) - before_recurrent_s
+            if room < MIN_ROUND_S and best is not None:
+                say(f"round {i}: {family} skipped to leave the recurrent round its time")
+                continue
+            cap = min(cap, max(MIN_ROUND_S, room))
         round_start = time.monotonic()
         say(f"round {i}: {family} {cfg}")
         train, dev = split_pairs(_latency(family, cfg, fs))
@@ -358,14 +372,16 @@ def refine(capture: Capture, budget_s: float = 7200.0, quick: bool = False, prog
             prev = best[1] if best and best[1].family == "recurrent" and best[1].hidden == cfg.hidden else start
             share = budget_s * RECURRENT_SHARE - recurrent_s
             later = sum(1 for f, _ in rounds[i:] if f == "recurrent" and f != skip_family)
-            limit = min(left * 0.8, share / (later + 1))
+            # Recurrent training stops on time, so it may use nearly all
+            # that is left.
+            limit = min(left * 0.95, share / (later + 1))
             if limit < MIN_ROUND_S and best is not None:
                 continue
             model = rec.fit_recurrent(train, fs, replace(cfg, time_limit_s=max(1.0, limit)),
                                       init=prev, progress=say)
         elif family == "lookahead_gain":
             prev = best[1] if best and best[1].family == "lookahead_gain" else start
-            model = fit_lookahead(train, fs, replace(cfg, time_limit_s=max(1.0, left * 0.8)), progress=say,
+            model = fit_lookahead(train, fs, replace(cfg, time_limit_s=max(1.0, cap)), progress=say,
                                   start=prev)
         elif family == "dynamic_curve":
             prev = best[1] if best and best[1].family == "dynamic_curve" else start
@@ -379,12 +395,12 @@ def refine(capture: Capture, budget_s: float = 7200.0, quick: bool = False, prog
                 if key_ not in post_pairs[family]:
                     post_pairs[family][key_] = prepare_pairs(train, pre, post)
                 train = post_pairs[family][key_]
-            model = fit_dynamic(train, fs, replace(cfg, time_limit_s=max(1.0, left * 0.8)), progress=say,
+            model = fit_dynamic(train, fs, replace(cfg, time_limit_s=max(1.0, cap)), progress=say,
                                 start=prev)
             if post is not None:
                 model = model.with_filters(pre, post)
         else:
-            model = fit_wh(train, fs, replace(cfg, time_limit_s=max(1.0, left * 0.8)), progress=say,
+            model = fit_wh(train, fs, replace(cfg, time_limit_s=max(1.0, cap)), progress=say,
                            linear_ir=quiet_ir(capture.measurement), start=start)
         if model.latency != _latency(family, cfg, fs):
             dev = split_pairs(model.latency)[1]      # the fit chose another rate
@@ -409,6 +425,8 @@ def refine(capture: Capture, budget_s: float = 7200.0, quick: bool = False, prog
                     model, score = variant, v_score
         round_times.append(time.monotonic() - round_start)
         family_times[family] = round_times[-1]
+        if ahead:
+            before_recurrent_s += round_times[-1]
         if family == "recurrent":
             recurrent_s += round_times[-1]
         if not np.isfinite(score):

@@ -196,3 +196,42 @@ def test_a_family_too_slow_for_the_rest_is_skipped_not_the_fit(isolated_data_roo
     assert "recurrent" in order and "dynamic_curve" in order
     assert any("skipped" in s for s in seen)
     assert fit.seconds <= 1000.0
+
+
+def test_rounds_before_the_recurrent_one_leave_it_its_share(isolated_data_root, monkeypatch):
+    """A slow first curve round is capped at what the recurrent share leaves,
+    so the recurrent round still gets most of the budget."""
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    from lab.capture import run_capture
+    from lab.dataset import DatasetConfig
+    from lab.measure import MeasureConfig
+    from lab.render import open_backend
+    cfg = replace(DatasetConfig.preset("quick"), train_s=6.0, dev_s=3.0, test_s=3.0, diag_s=3.0)
+    cap = run_capture(open_backend("benchmark", "B12"), MeasureConfig.preset("quick"), cfg)
+    now = [0.0]
+    limits = {}
+
+    def fake(family, hidden=4):
+        def fit(train, fs, c, *a, **k):
+            limits.setdefault(family, []).append(c.time_limit_s)
+            now[0] += c.time_limit_s       # every fit uses all it is given
+            m = _identity_rnn(hidden)
+            m.skip = np.array([0.5])
+            return m
+        return fit
+
+    monkeypatch.setattr(refine, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    monkeypatch.setattr(rec, "available", lambda: True)
+    monkeypatch.setattr(rec, "fit_recurrent", lambda train, fs, c, init=None, progress=None:
+                        fake("recurrent", c.hidden)(train, fs, c))
+    monkeypatch.setattr(refine, "fit_dynamic", fake("dynamic_curve"))
+    monkeypatch.setattr(refine, "fixed_filter", lambda m: None)
+    monkeypatch.setattr(refine.aliasing, "supports_variants", lambda m: False)
+    monkeypatch.setattr(refine, "schedule", lambda *a, **k: [
+        ("dynamic_curve", refine.DynConfig()), ("recurrent", rec.RNNConfig(hidden=24)),
+        ("dynamic_curve", refine.DynConfig(seed=1))])
+    refine.refine(cap, budget_s=3000.0, quick=True, resume=False)
+    assert limits["dynamic_curve"][0] == pytest.approx(3000.0 * (1 - refine.RECURRENT_SHARE))
+    assert limits["recurrent"][0] >= 0.75 * 3000.0

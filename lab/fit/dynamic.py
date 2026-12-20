@@ -205,19 +205,24 @@ def _adapt_level_unit(coef, r, lo, hi, unit, share=0.5, grid=2001):
     return new
 
 
-def _solve_adapted(build, cfg, r, lo, hi, say=None, passes=2):
-    """Solve, then move the level knots and solve again; keep the best."""
+def _solve_adapted(build, cfg, r, lo, hi, say=None, passes=2, deadline=float("inf")):
+    """Solve, then move the level knots and solve again; keep the best.
+    Past `deadline` only the first solve runs."""
     unit = None
     coef, esr = _solve(build(unit), cfg.input_coefs, cfg.level_coefs, _shape(cfg))
     best = (esr, coef, unit)
     for _ in range(passes):
+        if time.monotonic() > deadline:
+            if say:
+                say("dynamic level knots skipped at the time limit")
+            return best
         unit = _adapt_level_unit(coef, r, lo, hi, unit)
         coef, esr = _solve(build(unit), cfg.input_coefs, cfg.level_coefs, _shape(cfg))
         if say:
             say(f"dynamic level knots: train ESR {esr:.3e}")
         if esr < best[0]:
             best = (esr, coef, unit)
-    if _shape(cfg) == "gain":
+    if _shape(cfg) == "gain" and time.monotonic() < deadline:
         best = _try_kink(build, cfg, r, lo, hi, best, say)
     return best
 
@@ -343,7 +348,7 @@ def fit_dynamic(train_pairs, sample_rate: int, cfg: DynConfig, progress=None,
         lo, hi = _range(data, power, ta, tr, fs)
         build = ((lambda u: _os_rows(data, power, ta, tr, d, cfg, fs, r, lo, hi, spec, u)) if spec else
                  (lambda u: _base_rows(data, power, ta, tr, cfg, fs, r, lo, hi, u)))
-        esr, coef, unit = _solve_adapted(build, cfg, r, lo, hi, say)
+        esr, coef, unit = _solve_adapted(build, cfg, r, lo, hi, say, deadline=deadline)
         say(f"dynamic surface (detector kept): train ESR {esr:.3e}")
         return DynamicCurveModel(fs, power=power, attack_s=ta, release_s=tr, delay=d, r=r, level_lo=lo,
                                  level_hi=hi, coef=coef, oversampling=start.oversampling, level_unit=unit,
@@ -401,7 +406,7 @@ def fit_dynamic(train_pairs, sample_rate: int, cfg: DynConfig, progress=None,
     lo, hi = _range(data, power, ta, tr, fs)
     if not spec:
         esr, coef, unit = _solve_adapted(lambda u: _base_rows(data, power, ta, tr, cfg, fs, r, lo, hi, u),
-                                         cfg, r, lo, hi, say)
+                                         cfg, r, lo, hi, say, deadline=deadline)
         say(f"dynamic surface: train ESR {esr:.3e}")
         return DynamicCurveModel(fs, power=power, attack_s=ta, release_s=tr, delay=0, r=r, level_lo=lo,
                                  level_hi=hi, coef=coef, oversampling=1, level_unit=unit)
@@ -459,7 +464,7 @@ def fit_dynamic(train_pairs, sample_rate: int, cfg: DynConfig, progress=None,
         lo, hi = _range(data, power, ta, tr, fs)
         say(f"dynamic keeps the grid detector: ESR {grid_esr:.3e}")
     esr, coef, unit = _solve_adapted(lambda u: _os_rows(data, power, ta, tr, coarse, cfg, fs, r, lo, hi, spec, u),
-                                     cfg, r, lo, hi, say, passes=1)
+                                     cfg, r, lo, hi, say, passes=1, deadline=deadline)
     say(f"dynamic surface: train ESR {esr:.3e}")
     os_model = DynamicCurveModel(fs, power=power, attack_s=ta, release_s=tr, delay=coarse, r=r, level_lo=lo,
                                  level_hi=hi, coef=coef, oversampling=cfg.oversampling, level_unit=unit,
@@ -478,7 +483,7 @@ def fit_dynamic(train_pairs, sample_rate: int, cfg: DynConfig, progress=None,
             base_best = (esr1, bta, btr, blo, bhi)
     _, bta, btr, blo, bhi = base_best
     esr1, coef1, unit1 = _solve_adapted(lambda u: _base_rows(shifted, power, bta, btr, cfg, fs, r, blo, bhi, u),
-                                        cfg, r, blo, bhi, say)
+                                        cfg, r, blo, bhi, say, deadline=deadline)
     say(f"dynamic surface at the base rate: train ESR {esr1:.3e} (release {btr * 1e3:.2f} ms)")
     if esr1 < esr:
         return DynamicCurveModel(fs, power=power, attack_s=bta, release_s=btr, delay=0, r=r, level_lo=blo,

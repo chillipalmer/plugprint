@@ -83,5 +83,6 @@ def test_full_fit_stops_polishing_at_its_time_limit(os_):
     assert any(f"grid stopped at {GRID_MIN_POINTS} of" in s for s in said)
     assert {s.split("power ")[1][0] for s in said if s.startswith("dynamic polish candidate")} == {"1", "2"}
     assert not any(s.startswith("dynamic keeps the grid detector") for s in said)
+    assert any("level knots skipped at the time limit" in s for s in said)
     assert np.all(np.isfinite(m.process(x)))
     assert time.monotonic() - t0 < 60

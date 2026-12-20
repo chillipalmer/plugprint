@@ -105,7 +105,7 @@ def test_recurrent_rounds_share_half_the_budget(isolated_data_root, monkeypatch)
 def test_lookahead_targets_keep_the_recurrent_round(monkeypatch):
     monkeypatch.setattr(rec, "available", lambda: True)
     families = [f for f, _ in refine.schedule({**LONG, "lookahead_samples": 12}, 48000)]
-    assert families[:4] == ["dynamic_curve", "lookahead_gain", "recurrent", "lookahead_gain"]
+    assert families[:4] == ["lookahead_gain", "dynamic_curve", "recurrent", "lookahead_gain"]
 
 
 def test_borderline_memory_schedules_both_kinds(monkeypatch):

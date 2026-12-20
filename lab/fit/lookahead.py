@@ -29,6 +29,7 @@ from .dynamic import LEVEL_LOW_PERCENTILE, LEVEL_SPAN_DB, _kink_unit, _level_pen
 ATTACK_GRID_S = (0.0, 0.0001, 0.0005, 0.002, 0.01)
 RELEASE_GRID_S = tuple(float(v) for v in np.geomspace(0.002, 1.0, 19))
 PATTERN_PASSES = 3
+NEIGHBOUR_ROUNDS = 3      # times the final fit may move the lookahead a sample or two
 POLISH_ITER = 30
 
 
@@ -230,22 +231,31 @@ class _Problem:
 
 
 def _neighbours(data, d, w, ta, tr, best, cfg, fs):
-    """A lookahead and window within two samples of (d, w) that fits better
-    with the same smoothing and static gain shape, or None."""
+    """A lookahead and window within two samples of (d, w), and an attack
+    (the current one or instant), that fit better with the same release and
+    static gain shape; (d, w, attack) or None.
+
+    A slightly slower attack over a slightly longer window can beat the
+    right window at a coarse release, and the polish never returns an attack
+    to instant, so instant attack is tried at each neighbour too."""
     esr, coef, unit, gain_db = best
-    att, rel = smoothing(ta, fs), smoothing(tr, fs)
+    rel = smoothing(tr, fs)
+    attacks = [ta] + ([0.0] if ta > 0.0 else [])
     found, top = None, esr
     for dd in range(d - 2, d + 3):
         for ww in {dd if w == d else w, w}:
-            if (dd, ww) == (d, w) or not (0 <= dd <= cfg.max_lookahead and 0 <= ww <= cfg.max_lookahead):
+            if not (0 <= dd <= cfg.max_lookahead and 0 <= ww <= cfg.max_lookahead):
                 continue
             p = _Problem(data, dd, ww, cfg.level_coefs)
-            if gain_db:
-                e = p.solve_db(att, rel, (coef, unit, True), unit, iters=3)[1]
-            else:
-                e = p.solve(att, rel, unit=unit)[1]
-            if e < top:
-                found, top = (dd, ww), e
+            for a in attacks:
+                if (dd, ww, a) == (d, w, ta):
+                    continue
+                if gain_db:
+                    e = p.solve_db(smoothing(a, fs), rel, (coef, unit, True), unit, iters=3)[1]
+                else:
+                    e = p.solve(smoothing(a, fs), rel, unit=unit)[1]
+                if e < top:
+                    found, top = (dd, ww, a), e
     return found
 
 
@@ -465,22 +475,27 @@ def _final(data, d, w, ta, tr, cfg, fs, say, deadline):
         return ta, tr, best
 
     best = shapes(ta, tr)
-    for i in range(2):
+    for i in range(NEIGHBOUR_ROUNDS + 1):
         if time.monotonic() > deadline:
             break
         ta, tr, best = polish(ta, tr, best)
-        if i == 0 and time.monotonic() < deadline:
+        if i == NEIGHBOUR_ROUNDS or time.monotonic() > deadline:
+            break
+        if i == 0:
             best = min(best, shapes(ta, tr), key=lambda t: t[0])
-        if i == 0 and time.monotonic() < deadline:
-            # The search set's less exact static gain can put the lookahead a
-            # sample or two out; check the neighbours with this one's shape.
-            moved = _neighbours(data, d, w, ta, tr, best, cfg, fs)
-            if moved is not None:
-                d, w = moved
-                say(f"lookahead moved to {d} samples, peak window {w}")
-                full = _Problem(data, d, w, ke)
-                lvl = np.linspace(full.lo, full.hi, 2001)
-                best = shapes(ta, tr)
+        if time.monotonic() > deadline:
+            break
+        # The search set's less exact static gain, or a coarse release, can
+        # put the lookahead a sample or two out; check the neighbours with
+        # this one's shape and the polished release, until it settles.
+        moved = _neighbours(data, d, w, ta, tr, best, cfg, fs)
+        if moved is None:
+            break
+        d, w, ta = moved
+        say(f"lookahead moved to {d} samples, peak window {w}, attack {ta * 1e3:.3f} ms")
+        full = _Problem(data, d, w, ke)
+        lvl = np.linspace(full.lo, full.hi, 2001)
+        best = shapes(ta, tr)
     esr, coef, unit, gain_db = best
     return LookaheadGainModel(fs, lookahead=d, window=w, attack_s=ta, release_s=tr, level_lo=full.lo,
                               level_hi=full.hi, coef=coef, level_unit=unit, gain_db=gain_db)

@@ -93,5 +93,5 @@ repeatability floor allows.
 | memory: short | otherwise |
 | rate-dependent | 96 kHz response differs by more than 0.05 dB, or harmonics by more than 0.1 dB |
 | block-size dependent | 64-sample block null above −120 dB (or floor + 6 dB) |
-| memory borderline | nonlinear, history difference within 10 dB of −40 dB (`memory_borderline`): static and level-dependent families are both tried |
+| memory borderline | nonlinear, no lookahead, history difference within 10 dB of −40 dB (`memory_borderline`): static and level-dependent families are both tried |
 | lookahead | output departs from the quiet tone 8 or more samples before a loud step (`lookahead_samples`) |

@@ -34,9 +34,9 @@ misses the threshold with margin. When the history difference is within
 10 dB of the long-memory line (`memory_borderline`), both kinds are
 scheduled: two static rounds before the level-dependent ones for a target
 classed long, the level-dependent ones after the static ones otherwise. For level-dependent (long-memory) targets
-one level-dependent curve round runs first (cheap, and enough for a plain
-compressor or limiter), then one lookahead gain round when a lookahead was
-measured, then the recurrent family when installed, which may use up to 80%
+one lookahead gain round runs first when a lookahead was measured, then
+one level-dependent curve round (cheap, and enough for a plain
+compressor), then the recurrent family when installed, which may use up to 80%
 of the compute budget (one round in the full preset, two in quick), then the
 remaining rounds.
 
@@ -71,8 +71,9 @@ so a hard knee fits without ringing either side of it.
 The measurement steps a -30 dBFS tone to 0 dBFS and records how many
 samples before the step the aligned output already departs from the quiet
 tone (`checks.lookahead`). Eight samples or more is reported as the
-profile's `lookahead_samples`, and one lookahead gain round is tried after
-the first level-dependent curve round, a second after the recurrent round. Shorter leads come from linear-phase filters
+profile's `lookahead_samples`; one lookahead gain round is then tried first,
+a second after the recurrent round, and such a target is never counted as
+borderline memory. Shorter leads come from linear-phase filters
 ringing ahead of a loud step's harmonics, or a fast compressor's onset. The family runs at the base rate,
 as lookahead limiters usually do. Its fit scores each lookahead and peak
 window by the exact least-squares static gain, then searches attack and

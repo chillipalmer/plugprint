@@ -109,11 +109,11 @@ def schedule(profile: dict, fs: int, quick: bool = False, zero_dc: bool = False,
 
 
 def _long_rounds(profile: dict, quick: bool, symmetric: bool) -> list:
-    """Rounds for a level-dependent target. The first level-dependent curve
-    round goes first: it is cheap, and a plain compressor or limiter meets
-    its goal there. Lookahead gain follows when the gain leads its cause,
-    then the recurrent model, which fits best on most real targets but needs
-    most of the budget, then the remaining curve rounds."""
+    """Rounds for a level-dependent target: one lookahead gain round when the
+    gain leads its cause, then the first level-dependent curve round (cheap,
+    and a plain compressor meets its goal there), then the recurrent model,
+    which fits best on most real targets but needs most of the budget, then
+    the remaining rounds."""
     secs = 6.0 if quick else 16.0
     # The second level-dependent round keeps the first round's detector
     # and tries a gain that depends on level only (a compressor): fewer
@@ -142,7 +142,10 @@ def _long_rounds(profile: dict, quick: bool, symmetric: bool) -> list:
                       ("recurrent", rec.RNNConfig(hidden=32, steps=600, lr=1e-3, seed=2))]
         else:
             neural = [("recurrent", rec.RNNConfig(hidden=24, steps=100000, lr=2e-3, seed=1))]
-    return dyn[:1] + look[:1] + neural + look[1:] + dyn[1:]
+    # A measured lookahead puts lookahead gain first: it is the one family
+    # that can move gain ahead of its cause, and a curve round that comes
+    # near the threshold would otherwise end the fit before it ran.
+    return look[:1] + dyn[:1] + neural + look[1:] + dyn[1:]
 
 
 def _static_rounds(profile: dict, fs: int, quick: bool, zero_dc: bool, symmetric: bool) -> list:

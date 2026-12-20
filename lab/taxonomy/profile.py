@@ -122,7 +122,10 @@ def behaviour_profile(m: Measurement, tol: dict | None = None) -> dict:
         "memory_seconds": round(float(memory_s), 4),
         # A history difference near the long-memory line: the level-dependent
         # and the static families are both scheduled.
-        "memory_borderline": bool(not linear and abs(hist["after_guard_db"] - t["long_memory_db"])
+        # Not when a lookahead was measured: gain that moves before its cause
+        # is level-dependent whatever the history difference reads.
+        "memory_borderline": bool(not linear and not _lookahead(m)
+                                  and abs(hist["after_guard_db"] - t["long_memory_db"])
                                   <= t["borderline_memory_db"]),
         "time_invariant": bool(time_invariant),
         "deterministic": bool(deterministic),

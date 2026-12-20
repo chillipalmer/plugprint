@@ -378,7 +378,74 @@ def fit_lookahead(train_pairs, sample_rate: int, cfg: LookaheadConfig, progress=
     ta, tr = best[1]
     say(f"lookahead polish: attack {ta * 1e3:.3f} ms, release {tr * 1e3:.2f} ms, ESR {best[0]:.3e}")
 
-    return _final(data, d, w, ta, tr, cfg, fs, say, deadline)
+    model = _final(data, d, w, ta, tr, cfg, fs, say, deadline)
+    hint = cfg.lookahead_hint
+    if 0 < hint <= cfg.max_lookahead and time.monotonic() < deadline:
+        # The search set is short, and there a slightly slow attack over a
+        # longer window can beat the right lookahead with an instant one
+        # (whose static gain converges more slowly). So a second candidate
+        # starts from the measured lookahead with instant attack, walks the
+        # lookahead downhill on the full set, and the better model is kept.
+        try:
+            other = _from_hint(data, hint, tr, cfg, fs, say, deadline)
+        except _OutOfTime:
+            say("lookahead check from the measured lookahead stopped at the time limit")
+            other = None
+        if other is not None:
+            e_main, e_other = chunk_esr(model, data), chunk_esr(other, data)
+            say(f"lookahead {model.lookahead} vs {other.lookahead} (from the measured lookahead): "
+                f"train ESR {e_main:.3e} vs {e_other:.3e}")
+            if e_other < e_main:
+                model = other
+    return model
+
+
+def chunk_esr(model: LookaheadGainModel, data) -> float:
+    """ESR of a model's playback on training chunks (x, y, weight), the
+    target and weights delayed by the model's latency."""
+    num = den = 0.0
+    d = model.latency
+    for x, y, m in data:
+        model.reset()
+        yd, md = _delayed(y, d), _delayed(m, d)
+        r = (yd - model.process(x)) * md
+        num += float(r @ r)
+        den += float(np.sum((yd * md) ** 2))
+    return num / (den or 1.0)
+
+
+def _from_hint(data, hint, tr, cfg, fs, say, deadline):
+    """The lookahead (window = lookahead, instant attack) found by walking
+    downhill from `hint` on the full set, with the release polished at each
+    lookahead; then the final fit there. None when out of time."""
+    ke = cfg.level_coefs
+    lo_r, hi_r = np.log(RELEASE_GRID_S[0]), np.log(RELEASE_GRID_S[-1])
+    cache = {}
+
+    def at(d):
+        if d not in cache:
+            if time.monotonic() > deadline:
+                raise _OutOfTime
+            p = _Problem(data, d, d, ke)
+            B = p.bases()
+            res = optimize.minimize_scalar(
+                lambda v: p.solve(0.0, smoothing(float(np.exp(v)), fs), B=B, passes=2)[1],
+                bounds=(max(lo_r, np.log(tr) - 1.5), min(hi_r, np.log(tr) + 1.5)), method="bounded",
+                options={"maxiter": 10, "xatol": 0.01})
+            cache[d] = (float(res.fun), float(np.exp(res.x)))
+        return cache[d][0]
+
+    d = hint
+    for step in (8, 4, 2, 1):
+        improved = True
+        while improved:
+            improved = False
+            for dd in (d - step, d + step):
+                if 1 <= dd <= cfg.max_lookahead and at(dd) < at(d):
+                    d, improved = dd, True
+    say(f"lookahead from the measured {hint}: {d} samples, instant attack, release {cache[d][1] * 1e3:.1f} ms, "
+        f"ESR {cache[d][0]:.3e}")
+    return _final(data, d, d, 0.0, cache[d][1], cfg, fs, say, deadline)
 
 
 def _final(data, d, w, ta, tr, cfg, fs, say, deadline):

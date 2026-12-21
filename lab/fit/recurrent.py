@@ -26,6 +26,7 @@ DEVICE_ENV = "PLUGPRINT_TORCH_DEVICE"
 #: Consecutive diverged steps (each restarting from the last finite weights
 #: at half the learning rate) before training gives up.
 MAX_BAD_STEPS = 8
+LR_RECOVER_STEPS = 300   # good steps before a halved learning rate doubles again
 REST_TRACK_STEPS = 64     # silent steps per training step that track the rest state
 
 
@@ -67,7 +68,7 @@ class RNNConfig:
     #: (0: uniform; on a real limiter loud sampling did not help).
     loud: float = 0.0
     readout: str = "rest"
-    #: High-pass corner of the DC blocker on the additive term ("rest"
+    #: High-pass corner of the DC blocker on the readout terms ("rest"
     #: readout): it keeps the clone from adding DC while signal plays.
     dc_block_hz: float = 5.0
 
@@ -110,13 +111,11 @@ def fit_recurrent(train_pairs, sample_rate: int, cfg: RNNConfig, init: Recurrent
             h, hn = self.gru(torch.cat([x, x * x], dim=-1), h0)
             ro = self.out(h)
             if readout == "rest":
-                first = (h - self.h_rest) @ self.out.weight[:1].T
+                shaped = (h - self.h_rest) @ self.out.weight[:1].T + x * ro[..., 1:]
                 if block_hz > 0:
-                    first = _dc_block(first, pole)
-            elif readout == "additive":
-                first = ro[..., :1]
-            else:
-                first = x * x * ro[..., :1]
+                    shaped = _dc_block(shaped, pole)
+                return self.skip * x + shaped, hn
+            first = ro[..., :1] if readout == "additive" else x * x * ro[..., :1]
             return self.skip * x + first + x * ro[..., 1:], hn
 
     device = pick_device(cfg.device)
@@ -140,7 +139,7 @@ def fit_recurrent(train_pairs, sample_rate: int, cfg: RNNConfig, init: Recurrent
     net = net.to(device)
     opt = torch.optim.Adam(net.parameters(), lr=cfg.lr)
     good = copy.deepcopy(net.state_dict())      # last weights known to be finite
-    peak_lr, bad, bad_total = cfg.lr, 0, 0
+    peak_lr, bad, bad_total, calm = cfg.lr, 0, 0, 0
     streams = _Streams(xs, ys, cfg, rng)
     h = torch.zeros((1, cfg.batch, cfg.hidden), device=device)
     start_time = time.monotonic()
@@ -172,6 +171,7 @@ def fit_recurrent(train_pairs, sample_rate: int, cfg: RNNConfig, init: Recurrent
             # back to the last finite weights with a fresh optimiser and
             # half the learning rate.
             bad += 1
+            calm = 0
             bad_total += 1
             net.load_state_dict(good)
             h = torch.zeros_like(h)
@@ -185,6 +185,13 @@ def fit_recurrent(train_pairs, sample_rate: int, cfg: RNNConfig, init: Recurrent
                 break
             continue
         opt.step()
+        calm += 1
+        if calm >= LR_RECOVER_STEPS and peak_lr < cfg.lr:
+            # A stretch of good steps: let the rate climb back, so a few
+            # overflows early on do not leave the rest of training crawling.
+            peak_lr = min(cfg.lr, peak_lr * 2)
+            calm = 0
+            say(f"recurrent step {step}: peak learning rate back to {peak_lr:.1e}")
         if step % 50 == 0:
             if all(bool(torch.isfinite(p).all()) for p in net.parameters()):
                 good = copy.deepcopy(net.state_dict())

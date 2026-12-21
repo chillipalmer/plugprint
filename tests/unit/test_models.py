@@ -63,9 +63,11 @@ def test_recurrent_numpy_matches_training_framework(readout):
     with torch.no_grad():
         h, _ = gru(torch.tensor(np.stack([x, x * x], axis=1)).view(1, -1, 2))
     ro = h[0].numpy() @ m.w_out.T + m.b_out
-    first = {"additive": ro[:, 0], "even": x * x * ro[:, 0],
-             "rest": (h[0].numpy() - m.h_rest) @ m.w_out[0]}[readout]
-    want = m.skip[0] * x + first + x * ro[:, 1]
+    if readout == "rest":
+        want = m.skip[0] * x + (h[0].numpy() - m.h_rest) @ m.w_out[0] + x * ro[:, 1]
+    else:
+        first = ro[:, 0] if readout == "additive" else x * x * ro[:, 0]
+        want = m.skip[0] * x + first + x * ro[:, 1]
     assert np.max(np.abs(m.process(x, block=64) - want)) < 1e-10
 
 
@@ -186,13 +188,15 @@ def test_dc_block_scan_matches_the_filter():
     assert np.max(np.abs(got - want)) < 1e-9
 
 
-def test_dc_block_keeps_the_additive_term_free_of_dc():
-    """Under a steady loud tone the state sits away from rest; without the
-    blocker the additive term turns that into an offset."""
+@pytest.mark.parametrize("term", ["additive", "gain"])
+def test_dc_block_keeps_the_readout_free_of_dc(term):
+    """Under a steady loud tone the state sits away from rest and the gain
+    follows the waveform; without the blocker either term gives an offset."""
     def additive_only(hz):
         m = _rnn(seed=2)
-        m.w_out[1] = 0.0
-        m.b_out[1] = 0.0
+        row = 1 if term == "additive" else 0
+        m.w_out[row] = 0.0
+        m.b_out[row] = 0.0
         m.skip[0] = 0.0
         m.dc_block_hz = hz
         return m

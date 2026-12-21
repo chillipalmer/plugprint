@@ -42,6 +42,9 @@ MIN_ROUND_S = 60.0
 #: with 100 s left took 264 s on a real limiter).
 UNTIMED_MIN_S = 300.0
 UNTIMED_MIN_SHARE = 0.1
+#: What a recurrent round leaves for a later untimed round.
+UNTIMED_RESERVE_S = 450.0
+UNTIMED_RESERVE_SHARE = 0.15
 # The share of the fit budget the recurrent rounds may use together. The
 # recurrent family won most real level-dependent targets when it had time;
 # the curve families keep the rest.
@@ -386,6 +389,10 @@ def refine(capture: Capture, budget_s: float = 7200.0, quick: bool = False, prog
             # Recurrent training stops on time, so it may use nearly all
             # that is left.
             limit = min(left * 0.95, share / (later + 1))
+            # Leave an untimed later round (a curve round that has not run
+            # yet) room to start: on a real limiter it was the winner.
+            if any(f != "recurrent" and f != skip_family and f not in family_times for f, _ in rounds[i:]):
+                limit = min(limit, left - min(UNTIMED_RESERVE_S, UNTIMED_RESERVE_SHARE * budget_s))
             if limit < MIN_ROUND_S and best is not None:
                 continue
             model = rec.fit_recurrent(train, fs, replace(cfg, time_limit_s=max(1.0, limit)),

@@ -275,3 +275,26 @@ def test_an_untimed_round_needs_room(isolated_data_root, monkeypatch):
     refine.refine(cap, budget_s=3000.0, quick=True, resume=False, progress=seen.append)
     assert ran == ["recurrent"]
     assert any("no earlier round to time it" in s for s in seen)
+
+
+def test_learning_rate_recovers_after_non_finite_steps(monkeypatch):
+    """Each overflow halves the peak rate; a stretch of good steps doubles it
+    back, so early overflows do not leave training crawling."""
+    import lab.fit.recurrent as r
+    monkeypatch.setattr(r, "LR_RECOVER_STEPS", 5)
+    rng = np.random.default_rng(0)
+    x = rng.standard_normal(20000).astype(np.float64) * 0.3
+    said = []
+    calls = [0]
+    import torch
+    orig = torch.nn.utils.clip_grad_norm_
+
+    def clip(params, max_norm):
+        calls[0] += 1
+        n = orig(params, max_norm)
+        return torch.tensor(float("nan")) if calls[0] in (2, 3) else n
+    monkeypatch.setattr(torch.nn.utils, "clip_grad_norm_", clip)
+    cfg = r.RNNConfig(hidden=4, seq=256, warm=64, batch=2, steps=40, time_limit_s=60.0, device="cpu")
+    r.fit_recurrent([(x, 0.5 * x, 0)], 8000, cfg, progress=said.append)
+    assert sum("non-finite loss" in s for s in said) == 2
+    assert any("peak learning rate back to" in s for s in said)

@@ -8,9 +8,10 @@ give an additive term and a gain on the input, plus a learned direct path:
 h_rest is the state the cell settles to in silence (from a zero state), so
 silence in gives silence out once the state has settled: a clone cannot hum
 or keep a DC offset on its own, yet the additive term still lets it shift
-phase and ring like a filter. A one-pole high-pass at `dc_block_hz` on the
-additive term keeps it from adding DC while signal plays (a state that sits
-away from rest under a steady tone would otherwise give an offset). Earlier readouts load and play as they were
+phase and ring like a filter. A one-pole high-pass at `dc_block_hz` on both
+readout terms (not the direct path) keeps the clone from adding DC while
+signal plays: a state that sits away from rest under a steady tone, or a
+gain that follows the waveform, would otherwise give an offset. Earlier readouts load and play as they were
 fitted: "additive" (w_add . h + b_add, which could drift) and "even"
 (x^2 * (w . h + b), silent but unable to shift phase). Playback is plain
 NumPy in float64, so packages load and render without the training
@@ -107,11 +108,12 @@ class RecurrentModel(Model):
         self.h = h
         ro = states @ self.w_out.T + self.b_out
         if self.readout == "rest":
-            first = (states - self.h_rest) @ self.w_out[0]
+            shaped = (states - self.h_rest) @ self.w_out[0] + x * ro[:, 1]
             if self.dc_block_hz > 0:
                 from scipy.signal import lfilter
-                first, self.zi = lfilter([1.0, -1.0], [1.0, -self.dc_pole], first, zi=self.zi)
-        elif self.readout == "additive":
+                shaped, self.zi = lfilter([1.0, -1.0], [1.0, -self.dc_pole], shaped, zi=self.zi)
+            return self.skip[0] * x + shaped
+        if self.readout == "additive":
             first = ro[:, 0]
         else:
             first = x * x * ro[:, 0]

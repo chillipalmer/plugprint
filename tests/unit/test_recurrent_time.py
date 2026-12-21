@@ -234,7 +234,52 @@ def test_rounds_before_the_recurrent_one_leave_it_its_share(isolated_data_root, 
         ("dynamic_curve", refine.DynConfig(seed=1))])
     refine.refine(cap, budget_s=3000.0, quick=True, resume=False)
     assert limits["dynamic_curve"][0] == pytest.approx(3000.0 * (1 - refine.RECURRENT_SHARE))
-    assert limits["recurrent"][0] >= 0.75 * 3000.0
+    # The recurrent round leaves the later curve round its last time.
+    assert limits["recurrent"][0] == pytest.approx(3000.0 - 600.0 - 600.0)
+    assert len(limits["dynamic_curve"]) == 2
+
+
+def test_static_rounds_do_not_use_up_the_curve_rounds_share(isolated_data_root, monkeypatch):
+    """Two slow static rounds first (a borderline target) still leave the
+    first curve round its share, and the recurrent round leaves time for
+    the curve rounds after it: a stateful saturator's exact fit came from
+    one of those."""
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    from lab.capture import run_capture
+    from lab.dataset import DatasetConfig
+    from lab.measure import MeasureConfig
+    from lab.render import open_backend
+    cfg = replace(DatasetConfig.preset("quick"), train_s=6.0, dev_s=3.0, test_s=3.0, diag_s=3.0)
+    cap = run_capture(open_backend("benchmark", "B12"), MeasureConfig.preset("quick"), cfg)
+    now = [0.0]
+    limits = {}
+
+    def fake(family, hidden=4, cost=None):
+        def fit(train, fs, c, *a, **k):
+            limits.setdefault(family, []).append(c.time_limit_s)
+            now[0] += c.time_limit_s if cost is None else min(cost, c.time_limit_s)
+            m = _identity_rnn(hidden)
+            m.skip = np.array([0.5])
+            return m
+        return fit
+
+    monkeypatch.setattr(refine, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    monkeypatch.setattr(rec, "available", lambda: True)
+    monkeypatch.setattr(rec, "fit_recurrent", lambda train, fs, c, init=None, progress=None:
+                        fake("recurrent", c.hidden)(train, fs, c))
+    monkeypatch.setattr(refine, "fit_wh", fake("wiener_hammerstein", cost=800.0))
+    monkeypatch.setattr(refine, "fit_dynamic", fake("dynamic_curve", cost=500.0))
+    monkeypatch.setattr(refine, "fixed_filter", lambda m: None)
+    monkeypatch.setattr(refine.aliasing, "supports_variants", lambda m: False)
+    monkeypatch.setattr(refine, "schedule", lambda *a, **k: [
+        ("wiener_hammerstein", refine.WHConfig()), ("wiener_hammerstein", refine.WHConfig(branches=2)),
+        ("dynamic_curve", refine.DynConfig()), ("recurrent", rec.RNNConfig(hidden=24)),
+        ("dynamic_curve", refine.DynConfig(seed=1)), ("dynamic_curve", refine.DynConfig(seed=2))])
+    refine.refine(cap, budget_s=7200.0, quick=True, resume=False)
+    assert limits["dynamic_curve"][0] == pytest.approx(7200.0 * (1 - refine.RECURRENT_SHARE))
+    assert len(limits["dynamic_curve"]) == 3
 
 
 def test_an_untimed_round_needs_room(isolated_data_root, monkeypatch):

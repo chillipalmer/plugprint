@@ -42,9 +42,11 @@ MIN_ROUND_S = 60.0
 #: with 100 s left took 264 s on a real limiter).
 UNTIMED_MIN_S = 300.0
 UNTIMED_MIN_SHARE = 0.1
-#: What a recurrent round leaves for a later untimed round.
+#: What a recurrent round leaves for the curve rounds after it: their last
+#: times (this much for one not yet timed), at most LATER_SHARE of the
+#: budget. A stateful saturator's exact fit came from a late curve round.
 UNTIMED_RESERVE_S = 450.0
-UNTIMED_RESERVE_SHARE = 0.15
+LATER_SHARE = 0.25
 # The share of the fit budget the recurrent rounds may use together. The
 # recurrent family won most real level-dependent targets when it had time;
 # the curve families keep the rest.
@@ -374,7 +376,10 @@ def refine(capture: Capture, budget_s: float = 7200.0, quick: bool = False, prog
             budget_skipped = True
             continue
         cap = left * 0.8
-        ahead = family != "recurrent" and skip_family != "recurrent" and any(
+        # Static rounds (quick to rule out a near-static target) do not count
+        # against what the recurrent share leaves: on a stateful saturator
+        # they used it all and its curve round never ran.
+        ahead = family in ("dynamic_curve", "lookahead_gain") and skip_family != "recurrent" and any(
             f == "recurrent" for f, _ in rounds[i:])
         if ahead:
             # Rounds that run before the recurrent one share what the
@@ -397,10 +402,9 @@ def refine(capture: Capture, budget_s: float = 7200.0, quick: bool = False, prog
             # Recurrent training stops on time, so it may use nearly all
             # that is left.
             limit = min(left * 0.95, share / (later + 1))
-            # Leave an untimed later round (a curve round that has not run
-            # yet) room to start: on a real limiter it was the winner.
-            if any(f != "recurrent" and f != skip_family and f not in family_times for f, _ in rounds[i:]):
-                limit = min(limit, left - min(UNTIMED_RESERVE_S, UNTIMED_RESERVE_SHARE * budget_s))
+            later_s = sum(family_times.get(f, UNTIMED_RESERVE_S) for f, _ in rounds[i:]
+                          if f not in ("recurrent", skip_family))
+            limit = min(limit, left - min(later_s, LATER_SHARE * budget_s))
             if limit < MIN_ROUND_S and best is not None:
                 continue
             if target_dc and cfg.dc_block_hz > 0:

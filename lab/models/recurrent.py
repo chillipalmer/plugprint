@@ -8,7 +8,9 @@ give an additive term and a gain on the input, plus a learned direct path:
 h_rest is the state the cell settles to in silence (from a zero state), so
 silence in gives silence out once the state has settled: a clone cannot hum
 or keep a DC offset on its own, yet the additive term still lets it shift
-phase and ring like a filter. Earlier readouts load and play as they were
+phase and ring like a filter. A one-pole high-pass at `dc_block_hz` on the
+additive term keeps it from adding DC while signal plays (a state that sits
+away from rest under a steady tone would otherwise give an offset). Earlier readouts load and play as they were
 fitted: "additive" (w_add . h + b_add, which could drift) and "even"
 (x^2 * (w . h + b), silent but unable to shift phase). Playback is plain
 NumPy in float64, so packages load and render without the training
@@ -52,14 +54,20 @@ def rest_state(w_hh, b_ih, b_hh, h=None, max_steps: int = REST_MAX_STEPS, tol: f
     return h, False
 
 
+def dc_pole(hz: float, sample_rate: int) -> float:
+    """Pole of the one-pole DC blocker y[n] = u[n] - u[n-1] + a y[n-1]."""
+    return float(np.exp(-2 * np.pi * hz / sample_rate)) if hz > 0 else 0.0
+
+
 class RecurrentModel(Model):
     family = "recurrent"
 
-    def __init__(self, sample_rate: int, w_ih, w_hh, b_ih, b_hh, w_out, b_out, skip, readout: str = "rest"):
+    def __init__(self, sample_rate: int, w_ih, w_hh, b_ih, b_hh, w_out, b_out, skip, readout: str = "rest", dc_block_hz: float = 0.0):
         super().__init__(sample_rate)
         if readout not in READOUTS:
             raise ValueError(f"unknown recurrent readout {readout!r}")
         self.readout = readout
+        self.dc_block_hz = float(dc_block_hz)
         self.w_ih = np.asarray(w_ih, np.float64)      # (3H, 2): inputs x and x^2
         self.w_hh = np.asarray(w_hh, np.float64)      # (3H, H)
         self.b_ih = np.asarray(b_ih, np.float64)      # (3H,)
@@ -74,6 +82,11 @@ class RecurrentModel(Model):
 
     def reset(self):
         self.h = np.zeros(self.hidden)
+        self.zi = np.zeros(1)          # DC blocker state
+
+    @property
+    def dc_pole(self) -> float:
+        return dc_pole(self.dc_block_hz, self.sample_rate)
 
     def process_block(self, x):
         x = np.asarray(x, np.float64)
@@ -95,6 +108,9 @@ class RecurrentModel(Model):
         ro = states @ self.w_out.T + self.b_out
         if self.readout == "rest":
             first = (states - self.h_rest) @ self.w_out[0]
+            if self.dc_block_hz > 0:
+                from scipy.signal import lfilter
+                first, self.zi = lfilter([1.0, -1.0], [1.0, -self.dc_pole], first, zi=self.zi)
         elif self.readout == "additive":
             first = ro[:, 0]
         else:
@@ -102,7 +118,8 @@ class RecurrentModel(Model):
         return self.skip[0] * x + first + x * ro[:, 1]
 
     def config(self):
-        return {"hidden": int(self.hidden), "cell": "gru", "readout": self.readout}
+        return {"hidden": int(self.hidden), "cell": "gru", "readout": self.readout,
+                "dc_block_hz": self.dc_block_hz}
 
     def tensors(self):
         return {"w_ih": self.w_ih, "w_hh": self.w_hh, "b_ih": self.b_ih, "b_hh": self.b_hh,
@@ -116,4 +133,5 @@ class RecurrentModel(Model):
         for k, s in shapes.items():
             if tensors[k].shape != s:
                 raise ValueError(f"recurrent tensor {k} has shape {tensors[k].shape}, expected {s}")
-        return cls(sample_rate, **{k: tensors[k] for k in shapes}, readout=config.get("readout", "additive"))
+        return cls(sample_rate, **{k: tensors[k] for k in shapes}, readout=config.get("readout", "additive"),
+                   dc_block_hz=config.get("dc_block_hz", 0.0))

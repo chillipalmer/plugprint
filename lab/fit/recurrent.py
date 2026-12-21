@@ -11,7 +11,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from ..models import RecurrentModel
-from ..models.recurrent import rest_state
+from ..models.recurrent import dc_pole, rest_state
 
 
 def available() -> bool:
@@ -67,6 +67,9 @@ class RNNConfig:
     #: (0: uniform; on a real limiter loud sampling did not help).
     loud: float = 0.0
     readout: str = "rest"
+    #: High-pass corner of the DC blocker on the additive term ("rest"
+    #: readout): it keeps the clone from adding DC while signal plays.
+    dc_block_hz: float = 5.0
 
 
 def fit_recurrent(train_pairs, sample_rate: int, cfg: RNNConfig, init: RecurrentModel | None = None,
@@ -80,6 +83,8 @@ def fit_recurrent(train_pairs, sample_rate: int, cfg: RNNConfig, init: Recurrent
     ys = [y.astype(np.float32) for _, y, _ in train_pairs]
 
     readout = init.readout if init is not None else cfg.readout
+    block_hz = (init.dc_block_hz if init is not None else cfg.dc_block_hz) if readout == "rest" else 0.0
+    pole = dc_pole(block_hz, sample_rate)
 
     class Net(torch.nn.Module):
         def __init__(self):
@@ -106,6 +111,8 @@ def fit_recurrent(train_pairs, sample_rate: int, cfg: RNNConfig, init: Recurrent
             ro = self.out(h)
             if readout == "rest":
                 first = (h - self.h_rest) @ self.out.weight[:1].T
+                if block_hz > 0:
+                    first = _dc_block(first, pole)
             elif readout == "additive":
                 first = ro[..., :1]
             else:
@@ -196,7 +203,30 @@ def fit_recurrent(train_pairs, sample_rate: int, cfg: RNNConfig, init: Recurrent
     g = net.gru
     d = lambda t: t.detach().double().numpy().copy()
     return RecurrentModel(sample_rate, d(g.weight_ih_l0), d(g.weight_hh_l0), d(g.bias_ih_l0), d(g.bias_hh_l0),
-                          d(net.out.weight), d(net.out.bias), d(net.skip), readout=readout)
+                          d(net.out.weight), d(net.out.bias), d(net.skip), readout=readout,
+                          dc_block_hz=block_hz)
+
+
+DC_BLOCK_CHUNK = 256
+
+
+def _dc_block(u, a: float):
+    """y[n] = u[n] - u[n-1] + a y[n-1] along dim 1 of (B, T, 1), from a zero
+    state, as a chunked scan: within a chunk y = a^n cumsum(a^-k d[k]),
+    whose powers stay small; the carry links the chunks."""
+    import torch
+
+    d = torch.cat([u[:, :1], u[:, 1:] - u[:, :-1]], dim=1)
+    out, carry = [], None
+    for s0 in range(0, d.shape[1], DC_BLOCK_CHUNK):
+        dc = d[:, s0:s0 + DC_BLOCK_CHUNK]
+        n = torch.arange(dc.shape[1], device=u.device, dtype=u.dtype).view(1, -1, 1)
+        y = a ** n * torch.cumsum(dc * a ** (-n), dim=1)
+        if carry is not None:
+            y = y + carry * a ** (n + 1)
+        out.append(y)
+        carry = y[:, -1:]
+    return torch.cat(out, dim=1)
 
 
 class _Streams:

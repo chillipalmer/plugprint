@@ -171,3 +171,37 @@ def test_old_recurrent_packages_keep_the_additive_readout():
     cfg = {k: v for k, v in m.config().items() if k != "readout"}
     old = RecurrentModel.from_parts(48000, cfg, m.tensors())
     assert old.readout == "additive"
+
+
+def test_dc_block_scan_matches_the_filter():
+    torch = pytest.importorskip("torch")
+    from scipy.signal import lfilter
+
+    from lab.fit.recurrent import _dc_block
+    from lab.models.recurrent import dc_pole
+    u = np.random.default_rng(7).standard_normal((2, 1000, 1)) + 0.3
+    a = dc_pole(5.0, 8000)
+    got = _dc_block(torch.tensor(u), a).numpy()
+    want = lfilter([1.0, -1.0], [1.0, -a], u, axis=1)
+    assert np.max(np.abs(got - want)) < 1e-9
+
+
+def test_dc_block_keeps_the_additive_term_free_of_dc():
+    """Under a steady loud tone the state sits away from rest; without the
+    blocker the additive term turns that into an offset."""
+    def additive_only(hz):
+        m = _rnn(seed=2)
+        m.w_out[1] = 0.0
+        m.b_out[1] = 0.0
+        m.skip[0] = 0.0
+        m.dc_block_hz = hz
+        return m
+    fs = 48000
+    x = 0.9 * np.sin(2 * np.pi * 100.0 * np.arange(3 * fs) / fs)
+    open_ = additive_only(0.0).process(x, block=4096)[-fs:]
+    blocked = additive_only(5.0).process(x, block=4096)[-fs:]
+    assert abs(open_.mean()) > 1e-2
+    assert abs(blocked.mean()) < 1e-3 * abs(open_.mean()) + 1e-6
+    # The block size does not change the output.
+    np.testing.assert_allclose(additive_only(5.0).process(x[:20000], block=4096),
+                               additive_only(5.0).process(x[:20000], block=333), atol=1e-12)

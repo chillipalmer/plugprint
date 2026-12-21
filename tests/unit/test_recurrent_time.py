@@ -280,13 +280,13 @@ def test_an_untimed_round_needs_room(isolated_data_root, monkeypatch):
 def test_learning_rate_recovers_after_non_finite_steps(monkeypatch):
     """Each overflow halves the peak rate; a stretch of good steps doubles it
     back, so early overflows do not leave training crawling."""
+    torch = pytest.importorskip("torch")
     import lab.fit.recurrent as r
     monkeypatch.setattr(r, "LR_RECOVER_STEPS", 5)
     rng = np.random.default_rng(0)
     x = rng.standard_normal(20000).astype(np.float64) * 0.3
     said = []
     calls = [0]
-    import torch
     orig = torch.nn.utils.clip_grad_norm_
 
     def clip(params, max_norm):

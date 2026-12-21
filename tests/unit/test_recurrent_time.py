@@ -319,7 +319,7 @@ def test_an_untimed_round_needs_room(isolated_data_root, monkeypatch):
 
 
 def test_learning_rate_recovers_after_non_finite_steps(monkeypatch):
-    """Each overflow halves the peak rate; a stretch of good steps doubles it
+    """Two overflows in a row halve the peak rate; good steps double it
     back, so early overflows do not leave training crawling."""
     torch = pytest.importorskip("torch")
     import lab.fit.recurrent as r
@@ -337,7 +337,7 @@ def test_learning_rate_recovers_after_non_finite_steps(monkeypatch):
     monkeypatch.setattr(torch.nn.utils, "clip_grad_norm_", clip)
     cfg = r.RNNConfig(hidden=4, seq=256, warm=64, batch=2, steps=40, time_limit_s=60.0, device="cpu")
     r.fit_recurrent([(x, 0.5 * x, 0)], 8000, cfg, progress=said.append)
-    assert sum("non-finite loss" in s for s in said) == 2
+    assert sum("non-finite gradient" in s for s in said) == 2
     assert any("peak learning rate back to" in s for s in said)
 
 
@@ -348,3 +348,37 @@ def test_targets_that_make_dc_keep_it():
     tone = lambda dc: {"harmonics": np.array([1.0, 0.1]), "dc": dc}
     assert refine.makes_dc(SimpleNamespace(tones={(100, -6): tone(0.0), (1000, -6): tone(0.02)}))
     assert not refine.makes_dc(SimpleNamespace(tones={(100, -6): tone(1e-6)}))
+
+
+def test_one_bad_batch_keeps_the_learning_rate(monkeypatch):
+    """A single overflow skips its batch without halving the rate."""
+    torch = pytest.importorskip("torch")
+    import lab.fit.recurrent as r
+    x = np.random.default_rng(1).standard_normal(20000) * 0.3
+    calls = [0]
+    orig = torch.nn.utils.clip_grad_norm_
+
+    def clip(params, max_norm):
+        calls[0] += 1
+        n = orig(params, max_norm)
+        return torch.tensor(float("nan")) if calls[0] in (3, 10) else n
+    monkeypatch.setattr(torch.nn.utils, "clip_grad_norm_", clip)
+    said = []
+    cfg = r.RNNConfig(hidden=4, seq=256, warm=64, batch=2, steps=20, time_limit_s=60.0, device="cpu")
+    r.fit_recurrent([(x, 0.5 * x, 0)], 8000, cfg, progress=said.append)
+    bad = [s for s in said if "non-finite gradient" in s]
+    assert len(bad) == 2 and all(f"peak learning rate {cfg.lr:.1e}" in s for s in bad)
+
+
+def test_silent_windows_do_not_blow_up_the_loss():
+    """A target with long silences trains without overflow."""
+    pytest.importorskip("torch")
+    import lab.fit.recurrent as r
+    rng = np.random.default_rng(2)
+    x = rng.standard_normal(40000) * 0.3
+    x[5000:30000] = 0.0
+    said = []
+    cfg = r.RNNConfig(hidden=4, seq=256, warm=64, batch=4, steps=60, time_limit_s=60.0, device="cpu")
+    m = r.fit_recurrent([(x, np.tanh(2 * x), 0)], 8000, cfg, progress=said.append)
+    assert not any("non-finite" in s for s in said)
+    assert np.all(np.isfinite(m.process(x[:4000])))

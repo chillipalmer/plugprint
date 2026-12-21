@@ -26,6 +26,7 @@ DEVICE_ENV = "PLUGPRINT_TORCH_DEVICE"
 #: Consecutive diverged steps (each restarting from the last finite weights
 #: at half the learning rate) before training gives up.
 MAX_BAD_STEPS = 8
+LOSS_FLOOR = 1e-3         # of the training data's mean energy, per scored sample
 LR_RECOVER_STEPS = 300   # good steps before a halved learning rate doubles again
 REST_TRACK_STEPS = 64     # silent steps per training step that track the rest state
 
@@ -139,7 +140,8 @@ def fit_recurrent(train_pairs, sample_rate: int, cfg: RNNConfig, init: Recurrent
     net = net.to(device)
     opt = torch.optim.Adam(net.parameters(), lr=cfg.lr)
     good = copy.deepcopy(net.state_dict())      # last weights known to be finite
-    peak_lr, bad, bad_total, calm = cfg.lr, 0, 0, 0
+    peak_lr, bad, bad_total, calm, last_bad = cfg.lr, 0, 0, 0, -1
+    energy_floor = LOSS_FLOOR * float(np.mean([np.mean(y.astype(np.float64) ** 2) for y in ys]))
     streams = _Streams(xs, ys, cfg, rng)
     h = torch.zeros((1, cfg.batch, cfg.hidden), device=device)
     start_time = time.monotonic()
@@ -162,23 +164,30 @@ def fit_recurrent(train_pairs, sample_rate: int, cfg: RNNConfig, init: Recurrent
         pred, hn = net(tx, h)
         h = hn.detach()
         e = (pred - ty) * tm
-        loss = (e ** 2).sum() / (((ty * tm) ** 2).sum() + 1e-9)
+        # A window that is nearly silent in the target would divide by
+        # almost nothing: floor the energy at a fraction of the training
+        # data's mean, per scored sample.
+        loss = (e ** 2).sum() / (((ty * tm) ** 2).sum() + energy_floor * tm.sum() + 1e-12)
         opt.zero_grad()
         loss.backward()
         norm = torch.nn.utils.clip_grad_norm_(net.parameters(), 1.0)
         if not (torch.isfinite(loss) and torch.isfinite(norm)):
             # A step that overflowed would turn every weight into NaN: go
-            # back to the last finite weights with a fresh optimiser and
-            # half the learning rate.
+            # back to the last finite weights with a fresh optimiser. One
+            # bad batch only skips that batch; the rate halves when the next
+            # batch fails too (the weights, not the batch, are the trouble).
             bad += 1
             calm = 0
             bad_total += 1
+            what = "loss" if not torch.isfinite(loss) else "gradient"
             net.load_state_dict(good)
             h = torch.zeros_like(h)
             streams.restart_all()
-            peak_lr /= 2
+            if last_bad == step - 1:
+                peak_lr /= 2
+            last_bad = step
             opt = torch.optim.Adam(net.parameters(), lr=peak_lr)
-            say(f"recurrent step {step}: non-finite loss or gradient; back to the last finite weights, "
+            say(f"recurrent step {step}: non-finite {what}; back to the last finite weights, "
                 f"peak learning rate {peak_lr:.1e}")
             if bad >= MAX_BAD_STEPS:
                 say("recurrent training stopped: it keeps diverging")

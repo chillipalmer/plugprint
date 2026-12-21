@@ -79,6 +79,13 @@ def blocks_dc(measurement, even_floor: float = 1e-3, ratio: float = 0.01) -> boo
     return bool(evidence) and max(evidence) < ratio
 
 
+def makes_dc(measurement, limit: float = CLONE["dc_fs"]) -> bool:
+    """True when any stepped sine leaves the target with a DC offset beyond
+    the clone limit: an asymmetric curve makes real DC, which a recurrent
+    clone's DC blocker would remove."""
+    return any(abs(float(a["dc"])) > limit for a in measurement.tones.values())
+
+
 def makes_no_even_harmonics(measurement, floor: float = 1e-4) -> bool:
     """True when no tone shows a second or fourth harmonic above -80 dBc."""
     worst = 0.0
@@ -283,6 +290,7 @@ def refine(capture: Capture, budget_s: float = 7200.0, quick: bool = False, prog
 
     # A fixed output filter for level-dependent rounds when the target
     # colours even quiet signal (lab.fit.post).
+    target_dc = makes_dc(capture.measurement)
     post = fixed_filter(capture.measurement) if any(f == "dynamic_curve" for f, _ in rounds) else None
     pre = None
     if post is not None:
@@ -395,6 +403,8 @@ def refine(capture: Capture, budget_s: float = 7200.0, quick: bool = False, prog
                 limit = min(limit, left - min(UNTIMED_RESERVE_S, UNTIMED_RESERVE_SHARE * budget_s))
             if limit < MIN_ROUND_S and best is not None:
                 continue
+            if target_dc and cfg.dc_block_hz > 0:
+                cfg = replace(cfg, dc_block_hz=0.0)    # the target makes DC: keep it
             model = rec.fit_recurrent(train, fs, replace(cfg, time_limit_s=max(1.0, limit)),
                                       init=prev, progress=say)
         elif family == "lookahead_gain":

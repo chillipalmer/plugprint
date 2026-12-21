@@ -298,3 +298,12 @@ def test_learning_rate_recovers_after_non_finite_steps(monkeypatch):
     r.fit_recurrent([(x, 0.5 * x, 0)], 8000, cfg, progress=said.append)
     assert sum("non-finite loss" in s for s in said) == 2
     assert any("peak learning rate back to" in s for s in said)
+
+
+def test_targets_that_make_dc_keep_it():
+    """An asymmetric target's DC is real: the recurrent round then fits
+    without the DC blocker."""
+    from types import SimpleNamespace
+    tone = lambda dc: {"harmonics": np.array([1.0, 0.1]), "dc": dc}
+    assert refine.makes_dc(SimpleNamespace(tones={(100, -6): tone(0.0), (1000, -6): tone(0.02)}))
+    assert not refine.makes_dc(SimpleNamespace(tones={(100, -6): tone(1e-6)}))

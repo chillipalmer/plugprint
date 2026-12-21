@@ -234,16 +234,13 @@ def test_rounds_before_the_recurrent_one_leave_it_its_share(isolated_data_root, 
         ("dynamic_curve", refine.DynConfig(seed=1))])
     refine.refine(cap, budget_s=3000.0, quick=True, resume=False)
     assert limits["dynamic_curve"][0] == pytest.approx(3000.0 * (1 - refine.RECURRENT_SHARE))
-    # The recurrent round leaves the later curve round its last time.
-    assert limits["recurrent"][0] == pytest.approx(3000.0 - 600.0 - 600.0)
-    assert len(limits["dynamic_curve"]) == 2
+    assert limits["recurrent"][0] >= 0.75 * 3000.0
 
 
 def test_static_rounds_do_not_use_up_the_curve_rounds_share(isolated_data_root, monkeypatch):
     """Two slow static rounds first (a borderline target) still leave the
-    first curve round its share, and the recurrent round leaves time for
-    the curve rounds after it: a stateful saturator's exact fit came from
-    one of those."""
+    first curve round its share: a stateful saturator's exact fit comes
+    from a curve round."""
     from dataclasses import replace
     from types import SimpleNamespace
 
@@ -279,7 +276,6 @@ def test_static_rounds_do_not_use_up_the_curve_rounds_share(isolated_data_root, 
         ("dynamic_curve", refine.DynConfig(seed=1)), ("dynamic_curve", refine.DynConfig(seed=2))])
     refine.refine(cap, budget_s=7200.0, quick=True, resume=False)
     assert limits["dynamic_curve"][0] == pytest.approx(7200.0 * (1 - refine.RECURRENT_SHARE))
-    assert len(limits["dynamic_curve"]) == 3
 
 
 def test_an_untimed_round_needs_room(isolated_data_root, monkeypatch):

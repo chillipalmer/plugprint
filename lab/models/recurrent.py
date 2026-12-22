@@ -21,7 +21,10 @@ A knob-conditioned model (fitted on a settings grid) also sees the knob's
 value c, scaled to 0..1 across the grid, as two more inputs: c and c * x.
 One model then plays every setting of the knob, including settings it never
 heard; `set_knob` picks the setting, and the rest state is worked out for
-each value, since silence settles the cell differently at each setting."""
+each value, since silence settles the cell differently at each setting.
+With the "gain" form the knob also sets a learned input gain and output gain,
+each exp(k0 + k1 c + k2 c^2): a drive knob is mostly a gain before the
+nonlinearity, and a smooth gain law carries over to settings in between."""
 from __future__ import annotations
 
 import numpy as np
@@ -30,6 +33,7 @@ from .base import Model
 
 
 READOUTS = ("rest", "even", "additive")
+KNOB_FORMS = ("inputs", "gain")
 REST_MAX_STEPS = 200_000
 REST_TOL = 1e-12
 
@@ -79,7 +83,7 @@ class RecurrentModel(Model):
     family = "recurrent"
 
     def __init__(self, sample_rate: int, w_ih, w_hh, b_ih, b_hh, w_out, b_out, skip, readout: str = "rest",
-                 dc_block_hz: float = 0.0, knob: dict | None = None):
+                 dc_block_hz: float = 0.0, knob: dict | None = None, knob_gain=None):
         super().__init__(sample_rate)
         if readout not in READOUTS:
             raise ValueError(f"unknown recurrent readout {readout!r}")
@@ -101,6 +105,12 @@ class RecurrentModel(Model):
         #: {"pid", "name", "low", "high", "value"}: the knob, the grid ends
         #: that scale it to 0..1, and the displayed value now playing.
         self.knob = dict(knob) if knob is not None else None
+        form = (knob or {}).get("form", "inputs")
+        if form not in KNOB_FORMS:
+            raise ValueError(f"unknown knob form {form!r}")
+        if (form == "gain") != (knob_gain is not None):
+            raise ValueError("the gain knob form needs its gain law, and only it")
+        self.knob_gain = np.asarray(knob_gain, np.float64) if knob_gain is not None else None   # (2, 3)
         self._rest: dict = {}
         self._set_rest()
         self.reset()
@@ -111,6 +121,14 @@ class RecurrentModel(Model):
         if self.knob is None:
             return None
         return knob_scale(self.knob["value"], self.knob["low"], self.knob["high"])
+
+    def knob_gains(self) -> tuple[float, float]:
+        """(input gain, output gain) at the knob value playing."""
+        if self.knob_gain is None:
+            return 1.0, 1.0
+        c = self.knob_c
+        g = np.exp(self.knob_gain @ np.array([1.0, c, c * c]))
+        return float(g[0]), float(g[1])
 
     def set_knob(self, value: float) -> "RecurrentModel":
         """Play the setting at this displayed knob value (also between or
@@ -141,6 +159,9 @@ class RecurrentModel(Model):
 
     def process_block(self, x):
         x = np.asarray(x, np.float64)
+        g_in, g_out = self.knob_gains()
+        if self.knob_gain is not None:
+            x = g_in * x
         H = self.hidden
         if self.conditioned:
             c = self.knob_c
@@ -166,7 +187,7 @@ class RecurrentModel(Model):
             if self.dc_block_hz > 0:
                 from scipy.signal import lfilter
                 shaped, self.zi = lfilter([1.0, -1.0], [1.0, -self.dc_pole], shaped, zi=self.zi)
-            return self.skip[0] * x + shaped
+            return g_out * (self.skip[0] * x + shaped)
         if self.readout == "additive":
             first = ro[:, 0]
         else:
@@ -181,8 +202,11 @@ class RecurrentModel(Model):
         return out
 
     def tensors(self):
-        return {"w_ih": self.w_ih, "w_hh": self.w_hh, "b_ih": self.b_ih, "b_hh": self.b_hh,
-                "w_out": self.w_out, "b_out": self.b_out, "skip": self.skip}
+        out = {"w_ih": self.w_ih, "w_hh": self.w_hh, "b_ih": self.b_ih, "b_hh": self.b_hh,
+               "w_out": self.w_out, "b_out": self.b_out, "skip": self.skip}
+        if self.knob_gain is not None:
+            out["knob_gain"] = self.knob_gain
+        return out
 
     @classmethod
     def from_parts(cls, sample_rate, config, tensors):
@@ -190,9 +214,13 @@ class RecurrentModel(Model):
         knob = config.get("knob")
         shapes = {"w_ih": (3 * h, 4 if knob is not None else 2), "w_hh": (3 * h, h), "b_ih": (3 * h,), "b_hh": (3 * h,),
                   "w_out": (2, h), "b_out": (2,), "skip": (1,)}
+        if (knob or {}).get("form") == "gain":
+            shapes["knob_gain"] = (2, 3)
         for k, s in shapes.items():
             if tensors[k].shape != s:
                 raise ValueError(f"recurrent tensor {k} has shape {tensors[k].shape}, expected {s}")
+        if set(tensors) != set(shapes):
+            raise ValueError(f"recurrent tensors {sorted(tensors)} do not match {sorted(shapes)}")
         return cls(sample_rate, **{k: tensors[k] for k in shapes}, readout=config.get("readout", "additive"),
                    dc_block_hz=config.get("dc_block_hz", 0.0), knob=knob)
 

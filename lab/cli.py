@@ -311,10 +311,12 @@ def _grid(args, say) -> int:
         return 1
     if args.fit:
         from .fit.grid import fit_grid
-        res = fit_grid(args.pid, args.knob, budget_s=args.budget, quick=args.quick, progress=say)
+        res = fit_grid(args.pid, args.knob, budget_s=args.budget, quick=args.quick, progress=say,
+                       form=args.form, leave_out=args.leave_out)
         print(f"model {res.manifest['id']}: mean dev ESR {res.dev_esr:.3e} over the fit settings")
         for label, v in res.dev_by_setting.items():
-            print(f"  {label:18} dev ESR {v:.3e}")
+            note = "  (left out of training)" if label in (args.leave_out or []) else ""
+            print(f"  {label:18} dev ESR {v:.3e}{note}")
     if args.exam:
         from .validate.run import exam_grid
         reps = exam_grid(args.pid, args.knob, args.exam, progress=say, only=args.only or None)
@@ -439,6 +441,11 @@ def main(argv: list[str] | None = None) -> int:
                    help="fit one knob-conditioned model on the fit settings (held-out ones are never opened)")
     p.add_argument("--budget", type=float, default=3600.0, help="fit budget in seconds")
     p.add_argument("--quick", action="store_true", help="a tiny fit, for trying the pipeline")
+    p.add_argument("--form", choices=["inputs", "gain"], default="inputs",
+                   help="how the model takes the knob: as inputs, or also as learned input and output gains")
+    p.add_argument("--leave-out", nargs="+", metavar="LABEL", default=[],
+                   help="with --fit: fit settings to leave out of training and only score on dev "
+                        "(a check of settings in between; the package cannot be examined)")
     p.add_argument("--exam", metavar="MODEL",
                    help="examine a knob-conditioned model on every setting's sealed test split")
     p.add_argument("--only", nargs="+", metavar="LABEL", help="with --exam: only these settings")

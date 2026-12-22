@@ -172,3 +172,46 @@ def test_the_grid_exam_examines_every_setting_held_out_ones_included(pts, monkey
     man["config"]["grid"]["fit"].append({"label": f"{pid}-drive40", "value": 40, "capture_id": "cap_40"})
     with pytest.raises(ValueError, match="held out"):
         run.exam_grid(pid, "drive", "mdl_x")
+
+
+def test_gain_form_plays_and_reloads():
+    m0 = _cond()
+    knob = {**KNOB, "form": "gain"}
+    gain = np.array([[0.0, 1.0, 0.0], [0.0, -1.0, 0.0]])
+    m = RecurrentModel(48000, m0.w_ih, m0.w_hh, m0.b_ih, m0.b_hh, m0.w_out, m0.b_out, m0.skip,
+                       dc_block_hz=5.0, knob=knob, knob_gain=gain)
+    assert m.set_knob(100).knob_gains() == pytest.approx((np.e, 1 / np.e))
+    x = 0.3 * np.sin(2 * np.pi * 220 * np.arange(4800) / 48000)
+    again = RecurrentModel.from_parts(48000, m.config(), m.tensors())
+    assert np.array_equal(again.set_knob(30).process(x), m.set_knob(30).process(x))
+    with pytest.raises(ValueError, match="gain law"):
+        RecurrentModel(48000, m0.w_ih, m0.w_hh, m0.b_ih, m0.b_hh, m0.w_out, m0.b_out, m0.skip, knob=knob)
+
+
+def test_gain_form_trains():
+    pytest.importorskip("torch")
+    from lab.fit import recurrent as rec
+    cfg = rec.RNNConfig(hidden=4, steps=30, lr=1e-2, seq=512, warm=64, batch=4, seed=0, device="cpu")
+    train = [(x, y, w, v / 100) for x, y, w, v in _pairs([0, 100], seconds=0.1)]
+    m = rec.fit_recurrent(train, 48000, cfg, knob={**KNOB, "form": "gain"})
+    assert m.knob_gain.shape == (2, 3) and np.any(m.knob_gain != 0)
+
+
+def test_a_left_out_setting_is_scored_but_not_trained(pts, monkeypatch):
+    pytest.importorskip("torch")
+    from types import SimpleNamespace
+    from lab.fit import grid as gfit
+    opened, saved = [], {}
+    _fake_grid(monkeypatch, pts, opened)
+    monkeypatch.setattr(gfit, "load_capture", lambda cid: SimpleNamespace(
+        record=records.read_record("captures", cid), measurement=None))
+    monkeypatch.setattr(gfit, "makes_dc", lambda m: False)
+    monkeypatch.setattr("lab.package.save_package", lambda model, capture, config_extra:
+                        saved.update(extra=config_extra) or {"id": "mdl_x"})
+    pid = pts[0].label.split("-")[0]
+    res = gfit.fit_grid(pid, "drive", budget_s=60, quick=True, pts=pts, leave_out=[f"{pid}-drive60"])
+    assert not any("out_60_train" in o for o in opened)
+    assert f"{pid}-drive60" in res.dev_by_setting
+    assert [f["label"] for f in saved["extra"]["grid"]["fit"]] == [f"{pid}-drive0", f"{pid}-drive20", f"{pid}-drive100"]
+    with pytest.raises(grid.GridError, match="only fit settings"):
+        gfit.fit_grid(pid, "drive", budget_s=60, quick=True, pts=pts, leave_out=[f"{pid}-drive40"])

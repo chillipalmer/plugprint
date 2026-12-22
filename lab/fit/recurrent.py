@@ -96,6 +96,7 @@ def fit_recurrent(train_pairs, sample_rate: int, cfg: RNNConfig, init: Recurrent
     knob_values = sorted(set(cs))
     knob_index = [knob_values.index(c) for c in cs]
     n_in = 4 if conditioned else 2
+    gain_form = conditioned and knob.get("form", "inputs") == "gain"
 
     readout = init.readout if init is not None else cfg.readout
     if conditioned and readout != "rest":
@@ -111,6 +112,9 @@ def fit_recurrent(train_pairs, sample_rate: int, cfg: RNNConfig, init: Recurrent
             torch.nn.init.zeros_(self.out.weight)
             torch.nn.init.zeros_(self.out.bias)
             self.skip = torch.nn.Parameter(torch.ones(1))
+            if gain_form:
+                # input and output gain laws over the knob, starting at unity
+                self.knob_gain = torch.nn.Parameter(torch.zeros(2, 3))
             # The state the cell settles to in silence ("rest" readout):
             # tracked during training without gradient, warm-started from
             # its last value, and computed exactly for the exported model.
@@ -130,6 +134,11 @@ def fit_recurrent(train_pairs, sample_rate: int, cfg: RNNConfig, init: Recurrent
         def forward(self, x, h0=None, c=None, k=None):
             """x (B, T, 1); with a knob, c (B, 1, 1) the rows' knob values and
             k (B,) the index of each row's rest state."""
+            g_out = None
+            if gain_form:
+                poly = torch.cat([torch.ones_like(c), c, c * c], dim=-1)      # (B, 1, 3)
+                g = torch.exp(poly @ self.knob_gain.T)                         # (B, 1, 2)
+                x, g_out = x * g[..., :1], g[..., 1:]
             feats = [x, x * x]
             if conditioned:
                 feats += [c.expand_as(x), c * x]
@@ -140,7 +149,8 @@ def fit_recurrent(train_pairs, sample_rate: int, cfg: RNNConfig, init: Recurrent
                 shaped = (h - rest) @ self.out.weight[:1].T + x * ro[..., 1:]
                 if block_hz > 0:
                     shaped = _dc_block(shaped, pole)
-                return self.skip * x + shaped, hn
+                out = self.skip * x + shaped
+                return (out * g_out if g_out is not None else out), hn
             first = ro[..., :1] if readout == "additive" else x * x * ro[..., :1]
             return self.skip * x + first + x * ro[..., 1:], hn
 
@@ -161,6 +171,8 @@ def fit_recurrent(train_pairs, sample_rate: int, cfg: RNNConfig, init: Recurrent
             net.out.weight.copy_(torch.tensor(init.w_out))
             net.out.bias.copy_(torch.tensor(init.b_out))
             net.skip.copy_(torch.tensor(init.skip))
+            if gain_form and init.knob_gain is not None:
+                net.knob_gain.copy_(torch.tensor(init.knob_gain))
             if not conditioned:
                 net.h_rest[0].copy_(torch.tensor(init.h_rest))
     if readout == "rest":
@@ -253,7 +265,8 @@ def fit_recurrent(train_pairs, sample_rate: int, cfg: RNNConfig, init: Recurrent
     return RecurrentModel(sample_rate, d(g.weight_ih_l0), d(g.weight_hh_l0), d(g.bias_ih_l0), d(g.bias_hh_l0),
                           d(net.out.weight), d(net.out.bias), d(net.skip), readout=readout,
                           dc_block_hz=block_hz,
-                          knob={**knob, "value": float(knob.get("value", knob["low"]))} if conditioned else None)
+                          knob={**knob, "value": float(knob.get("value", knob["low"]))} if conditioned else None,
+                          knob_gain=d(net.knob_gain) if gain_form else None)
 
 
 DC_BLOCK_CHUNK = 256

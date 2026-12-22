@@ -42,14 +42,19 @@ def schedule(quick: bool) -> list:
             (rec.RNNConfig(hidden=24, steps=100000, lr=7e-4, seed=2), True)]
 
 
-def knob_of(pid: str, knob: str, pts) -> dict:
+def knob_of(pid: str, knob: str, pts, form: str = "inputs") -> dict:
     values = [p.value for p in pts]
     return {"pid": pid, "name": knob, "low": float(min(values)), "high": float(max(values)),
-            "value": float(min(values))}
+            "value": float(min(values)), "form": form}
 
 
 def fit_grid(pid: str, knob: str, budget_s: float = 3600.0, quick: bool = False, progress=None,
-             pts=None) -> GridFit:
+             pts=None, form: str = "inputs", leave_out: list[str] | None = None) -> GridFit:
+    """`form`: how the model takes the knob (see RecurrentModel). With
+    `leave_out`, those fit settings are not trained on but still scored on
+    their dev splits: a check of how the model handles settings it never
+    heard that touches no held-out setting and no test split. Such a
+    package cannot be examined."""
     from ..package import save_package
 
     say = progress or (lambda m: None)
@@ -63,10 +68,17 @@ def fit_grid(pid: str, knob: str, budget_s: float = 3600.0, quick: bool = False,
     problems = grids.check_shared(fit_pts)
     if problems:
         raise grids.GridError("; ".join(problems))
-    info = knob_of(pid, knob, pts)
+    info = knob_of(pid, knob, pts, form)
     scale = lambda v: knob_scale(v, info["low"], info["high"])
+    leave_out = list(leave_out or [])
+    unknown = set(leave_out) - {p.label for p in fit_pts}
+    if unknown:
+        raise grids.GridError(f"only fit settings can be left out: {', '.join(sorted(unknown))}")
+    if len(fit_pts) - len(leave_out) < 2:
+        raise grids.GridError("leave at least two fit settings to train on")
 
-    train = [(x, y, w, scale(v)) for x, y, w, v in view.pairs("train")]
+    train = [(x, y, w, scale(p.value)) for p in fit_pts if p.label not in leave_out
+             for x, y, w, _ in view.pairs("train", p.label)]
     dev = {p.label: (p.value, [(x, y, w) for x, y, w, _ in view.pairs("dev", p.label)]) for p in fit_pts}
     caps = {p.label: load_capture(p.capture_id) for p in fit_pts}
     first = caps[fit_pts[0].label]
@@ -74,7 +86,9 @@ def fit_grid(pid: str, knob: str, budget_s: float = 3600.0, quick: bool = False,
     keep_dc = any(makes_dc(c.measurement) for c in caps.values())
     say(f"grid fit: {len(fit_pts)} fit settings ({', '.join(p.label for p in fit_pts)}), "
         f"{len(train)} training segments; held out: "
-        + ", ".join(p.label for p in pts if p.role == "held_out"))
+        + ", ".join(p.label for p in pts if p.role == "held_out")
+        + (f"; left out of training, scored on dev: {', '.join(leave_out)}" if leave_out else "")
+        + f"; knob form {form}")
 
     def score(model):
         by = {}
@@ -82,7 +96,9 @@ def fit_grid(pid: str, knob: str, budget_s: float = 3600.0, quick: bool = False,
             model.set_knob(value)
             by[label] = dev_esr(model, pairs)
         model.set_knob(info["low"])
-        return sum(by.values()) / len(by), by
+        # Picked on the settings it trained on: a left-out one only reports.
+        picked = [v for k, v in by.items() if k not in leave_out]
+        return sum(picked) / len(picked), by
 
     t0 = time.monotonic()
     best, history = None, []
@@ -105,8 +121,10 @@ def fit_grid(pid: str, knob: str, budget_s: float = 3600.0, quick: bool = False,
             best = (mean, model, by)
     seconds = time.monotonic() - t0
     model = best[1]
-    grid_info = {"pid": pid, "knob": knob,
-                 "fit": [{"label": p.label, "value": p.value, "capture_id": p.capture_id} for p in fit_pts],
+    grid_info = {"pid": pid, "knob": knob, "form": form,
+                 "fit": [{"label": p.label, "value": p.value, "capture_id": p.capture_id} for p in fit_pts
+                         if p.label not in leave_out],
+                 "left_out": leave_out,
                  "held_out": [p.label for p in pts if p.role == "held_out"]}
     fit_info = {"dev_esr_history": history, "dev_esr_by_setting": best[2], "stop_reason": "budget",
                 "budget_exhausted": best[0] > MARGIN * CLONE["esr"]["nonlinear"], "stalled": False, "seconds": round(seconds, 1)}

@@ -17,7 +17,10 @@ class Capture:
 
 
 def run_capture(backend: RenderBackend, measure_cfg: MeasureConfig, dataset_cfg: DatasetConfig,
-                progress=None) -> Capture:
+                progress=None, keep_peak: bool = False) -> Capture:
+    """Measure a target and render its dataset. With `keep_peak` the dataset
+    peak level stays as given (a settings grid renders every setting from the
+    same signals) rather than rising to +6 dBFS when the target has headroom."""
     m = measure(backend, measure_cfg, progress=progress)
     profile = behaviour_profile(m)
     if profile["linear"]:
@@ -31,7 +34,7 @@ def run_capture(backend: RenderBackend, measure_cfg: MeasureConfig, dataset_cfg:
             for rec in m.experiments:
                 rec["render"]["alignment_samples"] = early
             profile["latency_samples"] = early
-    if m.headroom_ok and dataset_cfg.max_peak_dbfs < 6.0:
+    if m.headroom_ok and dataset_cfg.max_peak_dbfs < 6.0 and not keep_peak:
         dataset_cfg = replace(dataset_cfg, max_peak_dbfs=6.0)
     data = render_dataset(backend, dataset_cfg, m.align, progress=progress)
 

@@ -11,8 +11,9 @@ The final exam must stay independent of development, so:
   * the fit stage (lab/fit/), adaptive experiments (lab/adaptive.py) and
     their diagnostics (lab/diagnose.py) may not import the exam,
     lab.validate.run, directly or by a relative import;
-  * only lab/validate/run.py may open a DatasetView for the "exam" purpose,
-    the one purpose that reaches the test split.
+  * only lab/validate/run.py may open a DatasetView or a settings-grid
+    GridView for the "exam" purpose, the one purpose that reaches the test
+    split (and a grid's held-out settings).
 """
 from __future__ import annotations
 
@@ -69,7 +70,7 @@ def _absolute_imports(tree: ast.AST, rel: Path) -> list[tuple[int, str]]:
 def _exam_views(tree: ast.AST) -> list[int]:
     lines = []
     for node in ast.walk(tree):
-        if isinstance(node, ast.Call) and getattr(node.func, "id", getattr(node.func, "attr", "")) == "DatasetView":
+        if isinstance(node, ast.Call) and getattr(node.func, "id", getattr(node.func, "attr", "")) in ("DatasetView", "GridView"):
             args = list(node.args[1:2]) + [k.value for k in node.keywords if k.arg == "purpose"]
             if any(isinstance(a, ast.Constant) and a.value == "exam" for a in args):
                 lines.append(node.lineno)

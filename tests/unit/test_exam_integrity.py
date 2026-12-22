@@ -66,9 +66,10 @@ def test_boundary_check_catches_exam_imports_and_exam_views(tmp_path):
     write("lab/adaptive.py", "from lab.validate import run\n")
     write("lab/diagnose.py", "from .validate.verdict import decide\n")      # allowed
     write("lab/other.py", "from .dataset import DatasetView\nv = DatasetView({}, 'exam')\n")
+    write("lab/fit/grid_fit.py", "from ..grid import GridView\nv = GridView([], purpose='exam')\n")
     write("lab/validate/run.py", "from ..dataset import DatasetView\nv = DatasetView({}, 'exam')\n")
     problems = cb.check_exam(tmp_path)
-    assert len(problems) == 3, problems
+    assert len(problems) == 4, problems
     assert cb.check_exam() == []
 
 

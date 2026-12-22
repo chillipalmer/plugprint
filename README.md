@@ -46,6 +46,13 @@ that crashes or hangs is recorded and skipped. `plugprint sweep-report` then
 writes an anonymous summary (`sweep/summary.md` in the data root: verdicts,
 grades and failure tags) and a private report with the plugins' names.
 
+A settings grid captures one knob at several values, for clones that take the
+knob as an input. `plugprint catalogue grid P002 drive --values 0 20 40 60 80
+100 --held-out 40 80 --set "Drive={v}" --base b` stores it; the points are
+labels such as `plugin:P002-drive40`. `plugprint grid P002 drive --capture`
+captures every setting from the same signals. Held-out settings are the sealed
+test: fitting never opens them, and the exam sees only test splits.
+
 To check a clone by ear, render the same clips through the target and the
 clone, list the pairs in a JSON file and run `python3 tools/abx.py pairs.json
 <directory>`. It aligns and level-matches each pair and writes a single

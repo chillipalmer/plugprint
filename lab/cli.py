@@ -240,11 +240,30 @@ def _catalogue(args) -> int:
             for k in sorted(keys):
                 q = find_param(shown, k)
                 print(f"  {q['title']}: {q.get('display')}", file=sys.stderr)
+        elif args.action == "grid":
+            if args.texts and args.values:
+                raise SystemExit("give the knob as --set or as --set-value, not both")
+            text = args.texts[0] if args.texts else ""
+            value = args.values[0] if args.values else ""
+            if not (text or value):
+                raise SystemExit("give the knob as --set 'Title={v}' or --set-value KEY")
+            catalogue.set_grid(args.pid, args.knob, args.grid_values, args.held_out, text=text, value=value,
+                               scale=args.scale, base=args.base, note=args.note)
+            # Confirm the knob lands at both ends of the grid.
+            from .render.plugin_backend import find_param, resolve_settings
+            for pt in (catalogue.grid_points(args.pid, args.knob)[0], catalogue.grid_points(args.pid, args.knob)[-1]):
+                c = catalogue.resolve(pt["label"])
+                _, shown = resolve_settings(c["bundle"], c["class_index"], c["texts"], c["values"])
+                key = (text or value).partition("=")[0]
+                print(f"  {pt['label']}: {find_param(shown, key).get('display')}", file=sys.stderr)
         elif args.action == "list":
             for pid, e in sorted(catalogue.load()["entries"].items()):
                 print(f"{pid}  {e['category']:24} {' / '.join(e['names'])}")
                 for letter, st in sorted(e["settings"].items()):
                     print(f"      {letter}: {st.get('note') or ''}  {' '.join(st['texts'] + st['values'])}")
+                for knob, g in sorted(e.get("grids", {}).items()):
+                    print(f"      grid {knob} on {g['base']}: {' '.join(map(str, g['values']))} "
+                          f"(held out {' '.join(map(str, g['held_out']))})")
         else:
             problems = catalogue.check()
             for p in problems:
@@ -254,6 +273,41 @@ def _catalogue(args) -> int:
     except catalogue.CatalogueError as e:
         raise SystemExit(str(e)) from None
     return 0
+
+
+def _grid(args, say) -> int:
+    from . import catalogue, grid
+    try:
+        pts = grid.points(args.pid, args.knob)
+    except catalogue.CatalogueError as e:
+        raise SystemExit(str(e)) from None
+    if args.capture:
+        from .capture import run_capture
+        from .dataset import DatasetConfig
+        from .measure import MeasureConfig
+        from .capture import dataset_config_for, load_capture
+        first = next((p.capture_id for p in pts if p.capture_id), None)
+        for p in pts:
+            if p.capture_id:
+                continue
+            say(f"capturing {p.label}")
+            sub = argparse.Namespace(target=f"plugin:{p.label}", bundle=None, class_index=0, texts=[], values=[])
+            # Every setting from the first one's dataset settings, peak level
+            # included: the grid shares its signals.
+            cfg = DatasetConfig.preset(args.preset)
+            if first:
+                cfg = replace(cfg, max_peak_dbfs=dataset_config_for(load_capture(first)).max_peak_dbfs)
+            cap = run_capture(_backend(sub)[2], MeasureConfig.preset(args.preset), cfg, progress=say,
+                              keep_peak=first is not None)
+            first = first or cap.record["id"]
+        pts = grid.points(args.pid, args.knob)
+    for p in pts:
+        print(f"{p.label:18} {p.role:9} {p.capture_id or '-'}")
+    problems = grid.check_shared(pts)
+    for msg in problems:
+        print(msg)
+    print("grid: " + ("ready" if not problems else f"{len(problems)} problems"))
+    return 1 if problems else 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -343,8 +397,28 @@ def main(argv: list[str] | None = None) -> int:
     q.add_argument("--set", dest="texts", action="append", default=[], metavar="PARAM=TEXT")
     q.add_argument("--set-value", dest="values", action="append", default=[], metavar="PARAM=0..1")
     q.add_argument("--note", default="")
+    q = csub.add_parser("grid", help="store a settings grid: one knob at several values, some held out")
+    q.add_argument("pid")
+    q.add_argument("knob", help="a short plain name for the knob, such as drive")
+    q.add_argument("--values", dest="grid_values", type=int, nargs="+", required=True,
+                   help="knob values in its own units, such as 0 20 40 60 80 100")
+    q.add_argument("--held-out", type=int, nargs="+", required=True,
+                   help="settings kept out of fitting as the sealed test (between fitted ones)")
+    q.add_argument("--set", dest="texts", action="append", default=[], metavar="'PARAM={v}'",
+                   help="set the knob by display text, with {v} for the value")
+    q.add_argument("--set-value", dest="values", action="append", default=[], metavar="PARAM",
+                   help="set the knob by normalised value: value / --scale")
+    q.add_argument("--scale", type=float, default=100.0)
+    q.add_argument("--base", default="a", help="the setting letter the grid starts from (default a)")
+    q.add_argument("--note", default="")
     csub.add_parser("list", help="show the catalogue (private: do not paste it anywhere public)")
     csub.add_parser("check", help="names on the denylist, and no name or bundle path in any record")
+
+    p = sub.add_parser("grid", help="a settings grid's points, captures and held-out settings")
+    p.add_argument("pid")
+    p.add_argument("knob")
+    p.add_argument("--capture", action="store_true", help="capture every setting that has no capture yet")
+    p.add_argument("--preset", choices=["full", "quick"], default="full")
 
     sub.add_parser("sweep-report", help="summarise a sweep of catalogued plugins (see tools/sweep.py)")
 
@@ -449,6 +523,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"anonymous summary: {public}\nprivate report: {private}")
     elif args.cmd == "catalogue":
         return _catalogue(args)
+    elif args.cmd == "grid":
+        return _grid(args, say)
     elif args.cmd == "pack":
         from .transfer import pack
         print(pack(args.capture, args.destination))

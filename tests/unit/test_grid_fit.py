@@ -163,6 +163,8 @@ def test_the_grid_exam_examines_every_setting_held_out_ones_included(pts, monkey
     monkeypatch.setattr(grid, "points", lambda p, k: pts)
     monkeypatch.setattr(grid, "check_shared", lambda p: [])
     monkeypatch.setattr("lab.capture.load_capture", lambda cid: SimpleNamespace(record={"id": cid}))
+    # the fit settings' captures were given a newer test split since the fit
+    monkeypatch.setattr(records, "read_record", lambda kind, rid: {"id": rid + "_gen1", "parent_capture": rid})
     seen = []
     monkeypatch.setattr(run, "validate", lambda cap, m, mod, **kw: seen.append(
         (cap.record["id"], kw["knob"], kw["grid_role"])) or {})
@@ -215,3 +217,10 @@ def test_a_left_out_setting_is_scored_but_not_trained(pts, monkeypatch):
     assert [f["label"] for f in saved["extra"]["grid"]["fit"]] == [f"{pid}-drive0", f"{pid}-drive20", f"{pid}-drive100"]
     with pytest.raises(grid.GridError, match="only fit settings"):
         gfit.fit_grid(pid, "drive", budget_s=60, quick=True, pts=pts, leave_out=[f"{pid}-drive40"])
+
+
+def test_a_newer_test_generation_must_be_newer():
+    from lab.capture import Capture, new_test_split
+    cap = Capture({"id": "cap_x", "test_generation": 1}, None)
+    with pytest.raises(ValueError, match="not newer"):
+        new_test_split(cap, None, generation=1)

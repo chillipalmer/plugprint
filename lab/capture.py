@@ -111,12 +111,16 @@ def dataset_config_for(capture: Capture) -> DatasetConfig:
                          extra_families=tuple(rec.get("extra_families", ())))
 
 
-def new_test_split(capture: Capture, backend: RenderBackend, progress=None) -> Capture:
+def new_test_split(capture: Capture, backend: RenderBackend, progress=None, generation: int | None = None) -> Capture:
     """A copy of the capture with a newly rendered test split (the next
-    generation: same generators, new seeds), for an exam that no earlier
-    development step can have seen. Everything else is kept."""
+    generation, or `generation`: same generators, new seeds), for an exam
+    that no earlier development step can have seen. Everything else is kept.
+    A settings grid renders one generation for every setting, so all its
+    settings keep sharing their test signals."""
     rec = capture.record
-    gen = int(rec.get("test_generation", 0)) + 1
+    gen = int(rec.get("test_generation", 0)) + 1 if generation is None else int(generation)
+    if gen <= int(rec.get("test_generation", 0)):
+        raise ValueError(f"test generation {gen} is not newer than the capture's ({rec.get('test_generation', 0)})")
     cfg = dataset_config_for(capture)
     integ = Integrity()
     items, sigs = render_split(backend, cfg, int(rec["render"]["alignment_samples"]), "test", generation=gen,

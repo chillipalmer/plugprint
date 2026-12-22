@@ -122,8 +122,8 @@ def fit_grid(pid: str, knob: str, budget_s: float = 3600.0, quick: bool = False,
     seconds = time.monotonic() - t0
     model = best[1]
     grid_info = {"pid": pid, "knob": knob, "form": form,
-                 "fit": [{"label": p.label, "value": p.value, "capture_id": p.capture_id} for p in fit_pts
-                         if p.label not in leave_out],
+                 "fit": [{"label": p.label, "value": p.value, "capture_id": caps[p.label].record.get(
+                     "parent_capture", p.capture_id)} for p in fit_pts if p.label not in leave_out],
                  "left_out": leave_out,
                  "held_out": [p.label for p in pts if p.role == "held_out"]}
     fit_info = {"dev_esr_history": history, "dev_esr_by_setting": best[2], "stop_reason": "budget",

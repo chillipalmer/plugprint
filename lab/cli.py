@@ -301,6 +301,18 @@ def _grid(args, say) -> int:
                               keep_peak=first is not None)
             first = first or cap.record["id"]
         pts = grid.points(args.pid, args.knob)
+    if args.new_test:
+        from .capture import load_capture, new_test_split
+        for p in pts:
+            if p.capture_id is None:
+                continue
+            cap = load_capture(p.capture_id)
+            if int(cap.record.get("test_generation", 0)) >= args.new_test:
+                continue
+            say(f"new test split for {p.label}: generation {args.new_test}")
+            sub = argparse.Namespace(target=f"plugin:{p.label}", bundle=None, class_index=0, texts=[], values=[])
+            new_test_split(cap, _backend(sub)[2], progress=say, generation=args.new_test)
+        pts = grid.points(args.pid, args.knob)
     for p in pts:
         print(f"{p.label:18} {p.role:9} {p.capture_id or '-'}")
     problems = grid.check_shared(pts)
@@ -437,6 +449,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("knob")
     p.add_argument("--capture", action="store_true", help="capture every setting that has no capture yet")
     p.add_argument("--preset", choices=["full", "quick"], default="full")
+    p.add_argument("--new-test", type=int, metavar="GEN",
+                   help="render test generation GEN for every setting that has an older one, so an exam "
+                        "sees test signals no earlier exam has seen")
     p.add_argument("--fit", action="store_true",
                    help="fit one knob-conditioned model on the fit settings (held-out ones are never opened)")
     p.add_argument("--budget", type=float, default=3600.0, help="fit budget in seconds")

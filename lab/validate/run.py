@@ -290,8 +290,13 @@ def exam_grid(pid: str, knob: str, model_id: str, progress=None, only: list[str]
     for p in pts:
         if p.role == "held_out" and p.label in fitted:
             raise ValueError(f"{p.label} is held out but the package says it was fitted on it")
-        if p.role == "fit" and fitted.get(p.label) != p.capture_id:
-            raise ValueError(f"{p.label}: the package was fitted on another capture ({fitted.get(p.label)})")
+        if p.role != "fit":
+            continue
+        # A capture with a newer test split keeps its parent's training data.
+        root = records.read_record("captures", p.capture_id).get("parent_capture", p.capture_id)
+        if fitted.get(p.label) != root:
+            raise ValueError(f"{p.label}: the package was fitted on another capture ({fitted.get(p.label)}) "
+                             "or never fitted on it")
     fit = man["config"].get("fit", {})
     out = []
     for p in grids.GridView(pts, "exam").settings():

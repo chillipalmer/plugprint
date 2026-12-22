@@ -97,14 +97,22 @@ def test_split_esr(model: Model, view: DatasetView, latency_offset: int,
 
 def validate(capture: Capture, manifest: dict, model: Model, *, fit_history: list[float],
              budget_exhausted: bool, stalled: bool = False, progress=None, aliasing_mode: str = "authentic",
-             enhanced: dict | None = None, adaptive: list | None = None, budget: dict | None = None) -> dict:
+             enhanced: dict | None = None, adaptive: list | None = None, budget: dict | None = None,
+             knob: float | None = None, grid_role: str | None = None) -> dict:
     """Validate one package. `aliasing_mode` picks the aliasing row: an
     authentic clone must match the target's alias products, an enhanced one
     may only stay below them. `enhanced` is the report of the enhanced
-    package made from the same fit, summarised in this one."""
+    package made from the same fit, summarised in this one. `knob` is the
+    displayed knob value to play a knob-conditioned package at (the
+    capture's setting on a settings grid)."""
     say = progress or (lambda m: None)
+
+    def frozen(sample_rate=None):
+        m = load_package(manifest["id"], sample_rate=sample_rate)[1]
+        return m.set_knob(knob) if knob is not None else m
+
     # The exam scores the frozen package, never an in-memory model.
-    model = load_package(manifest["id"], sample_rate=model.sample_rate)[1]
+    model = frozen(model.sample_rate)
     prof = capture.record["profile"]
     family = "linear" if prof["linear"] else "nonlinear"
     target = capture.measurement
@@ -128,7 +136,7 @@ def validate(capture: Capture, manifest: dict, model: Model, *, fit_history: lis
                  "note": "worst ESR among the quiet test segments, so loud material cannot hide quiet errors"})
 
     say("clone measurement")
-    pkg_model = lambda: load_package(manifest["id"])[1]
+    pkg_model = lambda: frozen()
     backend = ModelBackend(pkg_model, manifest["latency_samples"], manifest.get("extra_delay_samples", 0),
                            capture.record["target"]["ref"],
                            capture.record["target"]["provenance"])
@@ -154,7 +162,7 @@ def validate(capture: Capture, manifest: dict, model: Model, *, fit_history: lis
 
     say("export and reload")
     x = view.pairs("test")[0][0][: model.sample_rate * 5]
-    reloaded = load_package(manifest["id"], sample_rate=model.sample_rate)[1]
+    reloaded = frozen(model.sample_rate)
     same = np.array_equal(model.process(x), reloaded.process(x))
     rows.append({"name": "export_reload_bit_exact", "value": bool(same), "limit": True, "passed": same,
                  "core": True, "applicable": True})
@@ -196,6 +204,8 @@ def validate(capture: Capture, manifest: dict, model: Model, *, fit_history: lis
                     **({"adaptive": adaptive} if adaptive else {}),
                     **({"budget": budget} if budget else {}),
                     **({"consistency": capture.record["consistency"]} if "consistency" in capture.record else {}),
+                    **({"grid": {"knob": model.knob["name"], "value": knob, "role": grid_role}}
+                       if knob is not None else {}),
                     "family": manifest["family"], "profile": {k: v for k, v in prof.items() if k != "evidence"}},
         "checks": [_clean(r) for r in rows],
         "verdict": verdict,
@@ -257,4 +267,40 @@ def _clean(row: dict) -> dict:
         elif isinstance(v, np.bool_):
             v = bool(v)
         out[k] = v
+    return out
+
+
+def exam_grid(pid: str, knob: str, model_id: str, progress=None, only: list[str] | None = None) -> list[dict]:
+    """Examine a knob-conditioned package on every setting of its grid, held
+    out ones included: each setting's sealed test split, with the package
+    played at that setting's knob value. Returns one report per setting."""
+    from .. import grid as grids
+    from ..capture import load_capture
+
+    say = progress or (lambda m: None)
+    man, model = load_package(model_id)
+    g = (man.get("config") or {}).get("grid") or {}
+    if g.get("pid") != pid or g.get("knob") != knob or getattr(model, "knob", None) is None:
+        raise ValueError(f"{model_id} is not a knob-conditioned model of the {pid} {knob} grid")
+    pts = grids.points(pid, knob)
+    problems = grids.check_shared(pts)
+    if problems:
+        raise grids.GridError("; ".join(problems))
+    fitted = {f["label"]: f["capture_id"] for f in g.get("fit", [])}
+    for p in pts:
+        if p.role == "held_out" and p.label in fitted:
+            raise ValueError(f"{p.label} is held out but the package says it was fitted on it")
+        if p.role == "fit" and fitted.get(p.label) != p.capture_id:
+            raise ValueError(f"{p.label}: the package was fitted on another capture ({fitted.get(p.label)})")
+    fit = man["config"].get("fit", {})
+    out = []
+    for p in grids.GridView(pts, "exam").settings():
+        if only and p.label not in only:
+            continue
+        say(f"exam {p.label} ({p.role}, {knob} {p.value})")
+        cap = load_capture(p.capture_id)
+        rep = validate(cap, man, model, fit_history=fit.get("dev_esr_history", []),
+                       budget_exhausted=fit.get("budget_exhausted", True), stalled=fit.get("stalled", False),
+                       progress=say, knob=p.value, grid_role=p.role)
+        out.append(rep)
     return out

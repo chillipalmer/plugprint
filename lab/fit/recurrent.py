@@ -11,7 +11,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from ..models import RecurrentModel
-from ..models.recurrent import dc_pole, rest_state
+from ..models.recurrent import dc_pole, rest_state, silent_bias
 
 
 def available() -> bool:
@@ -75,23 +75,38 @@ class RNNConfig:
 
 
 def fit_recurrent(train_pairs, sample_rate: int, cfg: RNNConfig, init: RecurrentModel | None = None,
-                  progress=None) -> RecurrentModel:
+                  progress=None, knob: dict | None = None) -> RecurrentModel:
+    """Train on (input, output, warm-up) pairs. With `knob` (a settings
+    grid's knob: pid, name and the grid ends low and high), every pair
+    carries a fourth item, its setting's knob value scaled to 0..1, and the
+    model learns all the settings at once with the value as an input."""
     import torch
 
     say = progress or (lambda m: None)
     torch.manual_seed(cfg.seed)
     rng = np.random.default_rng(cfg.seed)
-    xs = [x.astype(np.float32) for x, _, _ in train_pairs]
-    ys = [y.astype(np.float32) for _, y, _ in train_pairs]
+    xs = [p[0].astype(np.float32) for p in train_pairs]
+    ys = [p[1].astype(np.float32) for p in train_pairs]
+    if init is not None and knob is None:
+        knob = init.knob
+    conditioned = knob is not None
+    if conditioned and any(len(p) < 4 for p in train_pairs):
+        raise ValueError("knob-conditioned training needs each pair's knob value")
+    cs = [float(p[3]) if conditioned else 0.0 for p in train_pairs]
+    knob_values = sorted(set(cs))
+    knob_index = [knob_values.index(c) for c in cs]
+    n_in = 4 if conditioned else 2
 
     readout = init.readout if init is not None else cfg.readout
+    if conditioned and readout != "rest":
+        raise ValueError("knob-conditioned training needs the rest readout")
     block_hz = (init.dc_block_hz if init is not None else cfg.dc_block_hz) if readout == "rest" else 0.0
     pole = dc_pole(block_hz, sample_rate)
 
     class Net(torch.nn.Module):
         def __init__(self):
             super().__init__()
-            self.gru = torch.nn.GRU(2, cfg.hidden, batch_first=True)
+            self.gru = torch.nn.GRU(n_in, cfg.hidden, batch_first=True)
             self.out = torch.nn.Linear(cfg.hidden, 2)
             torch.nn.init.zeros_(self.out.weight)
             torch.nn.init.zeros_(self.out.bias)
@@ -99,20 +114,30 @@ def fit_recurrent(train_pairs, sample_rate: int, cfg: RNNConfig, init: Recurrent
             # The state the cell settles to in silence ("rest" readout):
             # tracked during training without gradient, warm-started from
             # its last value, and computed exactly for the exported model.
-            self.register_buffer("h_rest", torch.zeros(cfg.hidden))
+            # One rest state per knob value in the training data.
+            self.register_buffer("h_rest", torch.zeros(len(knob_values), cfg.hidden))
 
         def track_rest(self, steps=REST_TRACK_STEPS):
             g = self.gru
             d = lambda t: t.detach().double().cpu().numpy()
-            h, _ = rest_state(d(g.weight_hh_l0), d(g.bias_ih_l0), d(g.bias_hh_l0), d(self.h_rest), max_steps=steps)
-            if np.all(np.isfinite(h)):
-                self.h_rest.copy_(torch.from_numpy(h).to(self.h_rest))
+            w_ih, b_ih = d(g.weight_ih_l0), d(g.bias_ih_l0)
+            for k, c in enumerate(knob_values):
+                bias = silent_bias(w_ih, b_ih, c if conditioned else None)
+                h, _ = rest_state(d(g.weight_hh_l0), bias, d(g.bias_hh_l0), d(self.h_rest[k]), max_steps=steps)
+                if np.all(np.isfinite(h)):
+                    self.h_rest[k].copy_(torch.from_numpy(h).to(self.h_rest))
 
-        def forward(self, x, h0=None):
-            h, hn = self.gru(torch.cat([x, x * x], dim=-1), h0)
+        def forward(self, x, h0=None, c=None, k=None):
+            """x (B, T, 1); with a knob, c (B, 1, 1) the rows' knob values and
+            k (B,) the index of each row's rest state."""
+            feats = [x, x * x]
+            if conditioned:
+                feats += [c.expand_as(x), c * x]
+            h, hn = self.gru(torch.cat(feats, dim=-1), h0)
             ro = self.out(h)
             if readout == "rest":
-                shaped = (h - self.h_rest) @ self.out.weight[:1].T + x * ro[..., 1:]
+                rest = self.h_rest[k].unsqueeze(1) if k is not None else self.h_rest[0]
+                shaped = (h - rest) @ self.out.weight[:1].T + x * ro[..., 1:]
                 if block_hz > 0:
                     shaped = _dc_block(shaped, pole)
                 return self.skip * x + shaped, hn
@@ -136,13 +161,18 @@ def fit_recurrent(train_pairs, sample_rate: int, cfg: RNNConfig, init: Recurrent
             net.out.weight.copy_(torch.tensor(init.w_out))
             net.out.bias.copy_(torch.tensor(init.b_out))
             net.skip.copy_(torch.tensor(init.skip))
-            net.h_rest.copy_(torch.tensor(init.h_rest))
+            if not conditioned:
+                net.h_rest[0].copy_(torch.tensor(init.h_rest))
+    if readout == "rest":
+        net.track_rest(steps=REST_TRACK_STEPS * 16)
     net = net.to(device)
     opt = torch.optim.Adam(net.parameters(), lr=cfg.lr)
     good = copy.deepcopy(net.state_dict())      # last weights known to be finite
     peak_lr, bad, bad_total, calm, last_bad = cfg.lr, 0, 0, 0, -1
     energy_floor = LOSS_FLOOR * float(np.mean([np.mean(y.astype(np.float64) ** 2) for y in ys]))
     streams = _Streams(xs, ys, cfg, rng)
+    row_c = np.asarray(cs, np.float32)
+    row_k = np.asarray(knob_index, np.int64)
     h = torch.zeros((1, cfg.batch, cfg.hidden), device=device)
     start_time = time.monotonic()
     step = 0
@@ -159,9 +189,11 @@ def fit_recurrent(train_pairs, sample_rate: int, cfg: RNNConfig, init: Recurrent
             h[:, torch.from_numpy(fresh).to(device)] = 0.0
         tx, ty = torch.from_numpy(bx).to(device), torch.from_numpy(by).to(device)
         tm = torch.from_numpy(bm).to(device)
+        tc = torch.from_numpy(row_c[streams.k].reshape(-1, 1, 1)).to(device)
+        tk = torch.from_numpy(row_k[streams.k]).to(device)
         if readout == "rest":
             net.track_rest()
-        pred, hn = net(tx, h)
+        pred, hn = net(tx, h, tc, tk)
         h = hn.detach()
         e = (pred - ty) * tm
         # A window that is nearly silent in the target would divide by
@@ -220,7 +252,8 @@ def fit_recurrent(train_pairs, sample_rate: int, cfg: RNNConfig, init: Recurrent
     d = lambda t: t.detach().double().numpy().copy()
     return RecurrentModel(sample_rate, d(g.weight_ih_l0), d(g.weight_hh_l0), d(g.bias_ih_l0), d(g.bias_hh_l0),
                           d(net.out.weight), d(net.out.bias), d(net.skip), readout=readout,
-                          dc_block_hz=block_hz)
+                          dc_block_hz=block_hz,
+                          knob={**knob, "value": float(knob.get("value", knob["low"]))} if conditioned else None)
 
 
 DC_BLOCK_CHUNK = 256
@@ -312,4 +345,4 @@ def _gpu_check(net_cls, device: str) -> None:
 
     net = net_cls().to(device)
     x = torch.zeros((1, 8, 1), device=device)
-    net(x)[0].sum().backward()
+    net(x, None, torch.zeros((1, 1, 1), device=device), torch.zeros(1, dtype=torch.long, device=device))[0].sum().backward()

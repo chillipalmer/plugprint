@@ -1,0 +1,115 @@
+"""Fit one knob-conditioned recurrent model on a settings grid.
+
+The model hears every fit setting at once, with the knob's value as an
+input, and is picked on the fit settings' dev splits. Held-out settings are
+never opened here: the data comes through a grid fit view, which refuses
+them, and only fit settings' captures are read for anything else.
+"""
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass, field, replace
+
+from .. import grid as grids
+from ..capture import load_capture
+from ..models.recurrent import knob_scale
+from . import recurrent as rec
+from .data import dev_esr
+from .refine import MARGIN, makes_dc
+from ..validate.thresholds import CLONE
+
+#: Share of the budget the first round gets; the second continues from it.
+FIRST_SHARE = 0.5
+MIN_ROUND_S = 30.0
+
+
+@dataclass
+class GridFit:
+    model: object
+    manifest: dict
+    dev_esr: float
+    dev_by_setting: dict = field(default_factory=dict)
+    history: list[float] = field(default_factory=list)
+    seconds: float = 0.0
+
+
+def schedule(quick: bool) -> list:
+    """(config, continue from the best so far) per round."""
+    if quick:
+        return [(rec.RNNConfig(hidden=8, steps=40, lr=3e-3, seed=1, seq=1024, warm=256, batch=8), False),
+                (rec.RNNConfig(hidden=8, steps=40, lr=1e-3, seed=2, seq=1024, warm=256, batch=8), True)]
+    return [(rec.RNNConfig(hidden=24, steps=100000, lr=2e-3, seed=1), False),
+            (rec.RNNConfig(hidden=24, steps=100000, lr=7e-4, seed=2), True)]
+
+
+def knob_of(pid: str, knob: str, pts) -> dict:
+    values = [p.value for p in pts]
+    return {"pid": pid, "name": knob, "low": float(min(values)), "high": float(max(values)),
+            "value": float(min(values))}
+
+
+def fit_grid(pid: str, knob: str, budget_s: float = 3600.0, quick: bool = False, progress=None,
+             pts=None) -> GridFit:
+    from ..package import save_package
+
+    say = progress or (lambda m: None)
+    if not rec.available():
+        raise RuntimeError("grid fits need the recurrent model's training framework (install .[neural])")
+    pts = grids.points(pid, knob) if pts is None else pts
+    view = grids.GridView(pts, "fit")
+    fit_pts = view.settings()
+    # Only the fit settings' records are read, even for this check: the
+    # exam checks that the held-out ones share the signals too.
+    problems = grids.check_shared(fit_pts)
+    if problems:
+        raise grids.GridError("; ".join(problems))
+    info = knob_of(pid, knob, pts)
+    scale = lambda v: knob_scale(v, info["low"], info["high"])
+
+    train = [(x, y, w, scale(v)) for x, y, w, v in view.pairs("train")]
+    dev = {p.label: (p.value, [(x, y, w) for x, y, w, _ in view.pairs("dev", p.label)]) for p in fit_pts}
+    caps = {p.label: load_capture(p.capture_id) for p in fit_pts}
+    first = caps[fit_pts[0].label]
+    fs = int(first.record["render"]["sample_rate_hz"])
+    keep_dc = any(makes_dc(c.measurement) for c in caps.values())
+    say(f"grid fit: {len(fit_pts)} fit settings ({', '.join(p.label for p in fit_pts)}), "
+        f"{len(train)} training segments; held out: "
+        + ", ".join(p.label for p in pts if p.role == "held_out"))
+
+    def score(model):
+        by = {}
+        for label, (value, pairs) in dev.items():
+            model.set_knob(value)
+            by[label] = dev_esr(model, pairs)
+        model.set_knob(info["low"])
+        return sum(by.values()) / len(by), by
+
+    t0 = time.monotonic()
+    best, history = None, []
+    rounds = schedule(quick)
+    for i, (cfg, warm) in enumerate(rounds):
+        left = budget_s - (time.monotonic() - t0)
+        if left < MIN_ROUND_S and best is not None:
+            break
+        limit = left * (FIRST_SHARE if i == 0 and len(rounds) > 1 else 0.95)
+        if keep_dc:
+            cfg = replace(cfg, dc_block_hz=0.0)
+        init = best[1] if warm and best is not None else None
+        model = rec.fit_recurrent(train, fs, replace(cfg, time_limit_s=max(1.0, limit)), init=init,
+                                  progress=say, knob=info)
+        mean, by = score(model)
+        history.append(mean)
+        say(f"grid round {i}: mean dev ESR {mean:.3e} ("
+            + ", ".join(f"{k} {v:.2e}" for k, v in by.items()) + ")")
+        if best is None or mean < best[0]:
+            best = (mean, model, by)
+    seconds = time.monotonic() - t0
+    model = best[1]
+    grid_info = {"pid": pid, "knob": knob,
+                 "fit": [{"label": p.label, "value": p.value, "capture_id": p.capture_id} for p in fit_pts],
+                 "held_out": [p.label for p in pts if p.role == "held_out"]}
+    fit_info = {"dev_esr_history": history, "dev_esr_by_setting": best[2], "stop_reason": "budget",
+                "budget_exhausted": best[0] > MARGIN * CLONE["esr"]["nonlinear"], "stalled": False, "seconds": round(seconds, 1)}
+    manifest = save_package(model, capture=first.record, config_extra={"grid": grid_info, "fit": fit_info})
+    say(f"grid fit: package {manifest['id']}, mean dev ESR {best[0]:.3e} in {seconds:.0f} s")
+    return GridFit(model, manifest, best[0], best[2], history, seconds)

@@ -307,7 +307,23 @@ def _grid(args, say) -> int:
     for msg in problems:
         print(msg)
     print("grid: " + ("ready" if not problems else f"{len(problems)} problems"))
-    return 1 if problems else 0
+    if problems:
+        return 1
+    if args.fit:
+        from .fit.grid import fit_grid
+        res = fit_grid(args.pid, args.knob, budget_s=args.budget, quick=args.quick, progress=say)
+        print(f"model {res.manifest['id']}: mean dev ESR {res.dev_esr:.3e} over the fit settings")
+        for label, v in res.dev_by_setting.items():
+            print(f"  {label:18} dev ESR {v:.3e}")
+    if args.exam:
+        from .validate.run import exam_grid
+        reps = exam_grid(args.pid, args.knob, args.exam, progress=say, only=args.only or None)
+        for r in reps:
+            g = r["metrics"]["grid"]
+            fails = ", ".join(c["check"] for c in r["failure_cases"]) or "-"
+            print(f"{r['target']['ref']:18} {g['role']:9} test ESR {r['metrics']['test_esr']:.3e}  "
+                  f"{r['verdict']['outcome']:20} {r['id']}  failing: {fails}")
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -419,6 +435,13 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("knob")
     p.add_argument("--capture", action="store_true", help="capture every setting that has no capture yet")
     p.add_argument("--preset", choices=["full", "quick"], default="full")
+    p.add_argument("--fit", action="store_true",
+                   help="fit one knob-conditioned model on the fit settings (held-out ones are never opened)")
+    p.add_argument("--budget", type=float, default=3600.0, help="fit budget in seconds")
+    p.add_argument("--quick", action="store_true", help="a tiny fit, for trying the pipeline")
+    p.add_argument("--exam", metavar="MODEL",
+                   help="examine a knob-conditioned model on every setting's sealed test split")
+    p.add_argument("--only", nargs="+", metavar="LABEL", help="with --exam: only these settings")
 
     sub.add_parser("sweep-report", help="summarise a sweep of catalogued plugins (see tools/sweep.py)")
 

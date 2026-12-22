@@ -52,6 +52,10 @@ knob as an input. `plugprint catalogue grid P002 drive --values 0 20 40 60 80
 labels such as `plugin:P002-drive40`. `plugprint grid P002 drive --capture`
 captures every setting from the same signals. Held-out settings are the sealed
 test: fitting never opens them, and the exam sees only test splits.
+`plugprint grid P002 drive --fit --budget 3600` fits one recurrent model on
+the fit settings with the knob value as an input, picked on their dev splits;
+`plugprint grid P002 drive --exam <model>` examines it on every setting's test
+split, held-out ones included, playing it at each setting's knob value.
 
 To check a clone by ear, render the same clips through the target and the
 clone, list the pairs in a JSON file and run `python3 tools/abx.py pairs.json

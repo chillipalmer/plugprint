@@ -50,7 +50,8 @@ def knob_of(pid: str, knob: str, pts, form: str = "inputs") -> dict:
 
 def fit_grid(pid: str, knob: str, budget_s: float = 3600.0, quick: bool = False, progress=None,
              pts=None, form: str = "inputs", leave_out: list[str] | None = None,
-             repeat_from: float | None = None, repeat: int = 1, init_model: str | None = None) -> GridFit:
+             repeat_from: float | None = None, repeat: int = 1, init_model: str | None = None,
+             window_s: float | None = None, pre_emphasis: float = 0.0) -> GridFit:
     """`form`: how the model takes the knob (see RecurrentModel). With
     `leave_out`, those fit settings are not trained on but still scored on
     their dev splits: a check of how the model handles settings it never
@@ -58,7 +59,12 @@ def fit_grid(pid: str, knob: str, budget_s: float = 3600.0, quick: bool = False,
     package cannot be examined. With `repeat_from`, settings at or above that
     knob value are drawn `repeat` times as often in training (where the
     error is largest). With `init_model`, training continues from an earlier
-    package of the same grid."""
+    package of the same grid. `window_s` sets the length of each scored
+    training window (default about 85 ms): a release that takes longer than
+    the window is never seen whole, so a slow compressor needs longer ones.
+    The batch shrinks to keep the samples per step about the same.
+    `pre_emphasis` weights the treble in half the training loss (see
+    RNNConfig); the dev splits still pick on plain ESR."""
     from ..package import save_package
 
     say = progress or (lambda m: None)
@@ -127,6 +133,12 @@ def fit_grid(pid: str, knob: str, budget_s: float = 3600.0, quick: bool = False,
         limit = left * (FIRST_SHARE if i == 0 and len(rounds) > 1 else 0.95)
         if keep_dc:
             cfg = replace(cfg, dc_block_hz=0.0)
+        if pre_emphasis:
+            cfg = replace(cfg, pre_emphasis=pre_emphasis)
+        if window_s:
+            seq = max(256, int(window_s * fs))
+            cfg = replace(cfg, seq=seq, warm=max(cfg.warm, seq // 4),
+                          batch=max(2, round(cfg.batch * (cfg.seq + cfg.warm) / (seq + max(cfg.warm, seq // 4)))))
         init = best[1] if warm and best is not None else start
         model = rec.fit_recurrent(train, fs, replace(cfg, time_limit_s=max(1.0, limit)), init=init,
                                   progress=say, knob=info)
@@ -142,7 +154,7 @@ def fit_grid(pid: str, knob: str, budget_s: float = 3600.0, quick: bool = False,
                  "fit": [{"label": p.label, "value": p.value, "capture_id": caps[p.label].record.get(
                      "parent_capture", p.capture_id)} for p in fit_pts if p.label not in leave_out],
                  "left_out": leave_out, "repeat_from": repeat_from, "repeat": int(repeat),
-                 "init_model": init_model,
+                 "init_model": init_model, "window_s": window_s, "pre_emphasis": pre_emphasis,
                  "held_out": [p.label for p in pts if p.role == "held_out"]}
     fit_info = {"dev_esr_history": history, "dev_esr_by_setting": best[2], "stop_reason": "budget",
                 "budget_exhausted": best[0] > MARGIN * CLONE["esr"]["nonlinear"], "stalled": False, "seconds": round(seconds, 1)}

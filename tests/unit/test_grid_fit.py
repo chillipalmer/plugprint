@@ -257,3 +257,30 @@ def test_render_plays_a_grid_model_at_a_knob_value(tmp_path, monkeypatch):
     y, _ = sf.read(tmp_path / "o.wav", dtype="float64")
     want = _cond().set_knob(80).process(x.astype(np.float64))
     assert np.max(np.abs(y - want)) < 1e-5
+
+
+def test_longer_training_windows_shrink_the_batch(pts, monkeypatch):
+    pytest.importorskip("torch")
+    from types import SimpleNamespace
+    from lab.fit import grid as gfit
+    opened, cfgs = [], []
+    _fake_grid(monkeypatch, pts, opened)
+    monkeypatch.setattr(gfit, "load_capture", lambda cid: SimpleNamespace(
+        record=records.read_record("captures", cid), measurement=None))
+    monkeypatch.setattr(gfit, "makes_dc", lambda m: False)
+    monkeypatch.setattr("lab.package.save_package", lambda model, capture, config_extra: {"id": "mdl_x"})
+    real = gfit.rec.fit_recurrent
+    monkeypatch.setattr(gfit.rec, "fit_recurrent", lambda tr, fs, cfg, **kw: cfgs.append(cfg) or real(tr, fs, cfg, **kw))
+    pid = pts[0].label.split("-")[0]
+    gfit.fit_grid(pid, "drive", budget_s=30, quick=True, pts=pts, window_s=0.08)
+    assert cfgs[0].seq == 3840 and cfgs[0].warm == 960 and cfgs[0].batch == 2
+
+
+def test_pre_emphasis_loss_trains():
+    pytest.importorskip("torch")
+    from lab.fit import recurrent as rec
+    cfg = rec.RNNConfig(hidden=4, steps=20, lr=1e-2, seq=512, warm=64, batch=4, seed=0, device="cpu",
+                        pre_emphasis=0.85)
+    train = [(x, y, w, v / 100) for x, y, w, v in _pairs([0, 100], seconds=0.1)]
+    m = rec.fit_recurrent(train, 48000, cfg, knob=dict(KNOB))
+    assert all(np.all(np.isfinite(t)) for t in m.tensors().values())

@@ -240,3 +240,20 @@ def test_heavy_settings_can_be_drawn_more_often(pts, monkeypatch):
     gfit.fit_grid(pid, "drive", budget_s=30, quick=True, pts=pts, repeat_from=60, repeat=3, progress=said.append)
     # 4 fit settings x 2 training segments, the two from 60 up drawn 3 times
     assert any("16 training segments" in m for m in said)
+
+
+def test_render_plays_a_grid_model_at_a_knob_value(tmp_path, monkeypatch):
+    import soundfile as sf
+    from lab import cli
+    m = _cond()
+    man = {"id": "mdl_k", "latency_samples": 0, "extra_delay_samples": 0, "provenance": "synthetic",
+           "runtime_limits": {"max_input_peak": 2.0}, "config": m.config()}
+    monkeypatch.setattr("lab.package.load_package", lambda mid, sample_rate=None: (
+        man, RecurrentModel.from_parts(48000, m.config(), m.tensors())))
+    x = (0.3 * np.sin(2 * np.pi * 110 * np.arange(9600) / 48000)).astype(np.float32)
+    sf.write(tmp_path / "in.wav", x, 48000, subtype="FLOAT")
+    assert cli.main(["-q", "render", "model:mdl_k", str(tmp_path / "in.wav"), str(tmp_path / "o.wav"),
+                     "--knob", "80"]) == 0
+    y, _ = sf.read(tmp_path / "o.wav", dtype="float64")
+    want = _cond().set_knob(80).process(x.astype(np.float64))
+    assert np.max(np.abs(y - want)) < 1e-5

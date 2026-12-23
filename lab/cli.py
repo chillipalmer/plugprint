@@ -134,7 +134,14 @@ def render_file(args) -> dict:
         peak = float(np.max(np.abs(x))) if len(x) else 0.0
         if peak > limit:
             raise SystemExit(f"input peak {peak:.3g} is above the clone's limit of {limit:g}")
-        backend = ModelBackend(lambda: load_package(mid)[1], man["latency_samples"],
+        knob = getattr(args, "knob", None)
+        if knob is not None and "knob" not in (man.get("config") or {}):
+            raise SystemExit(f"{mid} has no knob: --knob is for models fitted on a settings grid")
+
+        def clone():
+            m = load_package(mid)[1]
+            return m.set_knob(knob) if knob is not None else m
+        backend = ModelBackend(clone, man["latency_samples"],
                                man.get("extra_delay_samples", 0), mid, man["provenance"])
     else:
         backend = _backend(args)[2]
@@ -391,6 +398,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("output", help="written as 32-bit float WAV")
     p.add_argument("--tail", type=float, default=0.0, help="seconds of silence rendered after the input")
     p.add_argument("--block", type=int, default=512)
+    p.add_argument("--knob", type=float, metavar="VALUE",
+                   help="for a model fitted on a settings grid: the knob value to play it at")
     _plugin_args(p)
     p.set_defaults(reuse_settings=True)
 

@@ -240,3 +240,47 @@ def test_heavy_settings_can_be_drawn_more_often(pts, monkeypatch):
     gfit.fit_grid(pid, "drive", budget_s=30, quick=True, pts=pts, repeat_from=60, repeat=3, progress=said.append)
     # 4 fit settings x 2 training segments, the two from 60 up drawn 3 times
     assert any("16 training segments" in m for m in said)
+
+
+def test_render_plays_a_grid_model_at_a_knob_value(tmp_path, monkeypatch):
+    import soundfile as sf
+    from lab import cli
+    m = _cond()
+    man = {"id": "mdl_k", "latency_samples": 0, "extra_delay_samples": 0, "provenance": "synthetic",
+           "runtime_limits": {"max_input_peak": 2.0}, "config": m.config()}
+    monkeypatch.setattr("lab.package.load_package", lambda mid, sample_rate=None: (
+        man, RecurrentModel.from_parts(48000, m.config(), m.tensors())))
+    x = (0.3 * np.sin(2 * np.pi * 110 * np.arange(9600) / 48000)).astype(np.float32)
+    sf.write(tmp_path / "in.wav", x, 48000, subtype="FLOAT")
+    assert cli.main(["-q", "render", "model:mdl_k", str(tmp_path / "in.wav"), str(tmp_path / "o.wav"),
+                     "--knob", "80"]) == 0
+    y, _ = sf.read(tmp_path / "o.wav", dtype="float64")
+    want = _cond().set_knob(80).process(x.astype(np.float64))
+    assert np.max(np.abs(y - want)) < 1e-5
+
+
+def test_longer_training_windows_shrink_the_batch(pts, monkeypatch):
+    pytest.importorskip("torch")
+    from types import SimpleNamespace
+    from lab.fit import grid as gfit
+    opened, cfgs = [], []
+    _fake_grid(monkeypatch, pts, opened)
+    monkeypatch.setattr(gfit, "load_capture", lambda cid: SimpleNamespace(
+        record=records.read_record("captures", cid), measurement=None))
+    monkeypatch.setattr(gfit, "makes_dc", lambda m: False)
+    monkeypatch.setattr("lab.package.save_package", lambda model, capture, config_extra: {"id": "mdl_x"})
+    real = gfit.rec.fit_recurrent
+    monkeypatch.setattr(gfit.rec, "fit_recurrent", lambda tr, fs, cfg, **kw: cfgs.append(cfg) or real(tr, fs, cfg, **kw))
+    pid = pts[0].label.split("-")[0]
+    gfit.fit_grid(pid, "drive", budget_s=30, quick=True, pts=pts, window_s=0.08)
+    assert cfgs[0].seq == 3840 and cfgs[0].warm == 960 and cfgs[0].batch == 2
+
+
+def test_pre_emphasis_loss_trains():
+    pytest.importorskip("torch")
+    from lab.fit import recurrent as rec
+    cfg = rec.RNNConfig(hidden=4, steps=20, lr=1e-2, seq=512, warm=64, batch=4, seed=0, device="cpu",
+                        pre_emphasis=0.85)
+    train = [(x, y, w, v / 100) for x, y, w, v in _pairs([0, 100], seconds=0.1)]
+    m = rec.fit_recurrent(train, 48000, cfg, knob=dict(KNOB))
+    assert all(np.all(np.isfinite(t)) for t in m.tensors().values())

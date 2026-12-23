@@ -72,6 +72,11 @@ class RNNConfig:
     #: High-pass corner of the DC blocker on the readout terms ("rest"
     #: readout): it keeps the clone from adding DC while signal plays.
     dc_block_hz: float = 5.0
+    #: With a value a > 0, half the loss is the error after the first-order
+    #: pre-emphasis e[n] - a e[n-1] (relative to the target's, filtered the
+    #: same way): a plain sample error mostly rewards the low end, and a
+    #: clone fitted on it can round off the bright attack of each hit.
+    pre_emphasis: float = 0.0
 
 
 def fit_recurrent(train_pairs, sample_rate: int, cfg: RNNConfig, init: RecurrentModel | None = None,
@@ -212,6 +217,12 @@ def fit_recurrent(train_pairs, sample_rate: int, cfg: RNNConfig, init: Recurrent
         # almost nothing: floor the energy at a fraction of the training
         # data's mean, per scored sample.
         loss = (e ** 2).sum() / (((ty * tm) ** 2).sum() + energy_floor * tm.sum() + 1e-12)
+        if cfg.pre_emphasis > 0:
+            a = cfg.pre_emphasis
+            ep = (e[:, 1:] - a * e[:, :-1]) * tm[:, 1:]
+            yp = (ty[:, 1:] - a * ty[:, :-1]) * tm[:, 1:]
+            loss_pe = (ep ** 2).sum() / ((yp ** 2).sum() + energy_floor * (1 - a) ** 2 * tm[:, 1:].sum() + 1e-12)
+            loss = 0.5 * loss + 0.5 * loss_pe
         opt.zero_grad()
         loss.backward()
         norm = torch.nn.utils.clip_grad_norm_(net.parameters(), 1.0)

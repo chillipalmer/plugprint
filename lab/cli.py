@@ -134,7 +134,14 @@ def render_file(args) -> dict:
         peak = float(np.max(np.abs(x))) if len(x) else 0.0
         if peak > limit:
             raise SystemExit(f"input peak {peak:.3g} is above the clone's limit of {limit:g}")
-        backend = ModelBackend(lambda: load_package(mid)[1], man["latency_samples"],
+        knob = getattr(args, "knob", None)
+        if knob is not None and "knob" not in (man.get("config") or {}):
+            raise SystemExit(f"{mid} has no knob: --knob is for models fitted on a settings grid")
+
+        def clone():
+            m = load_package(mid)[1]
+            return m.set_knob(knob) if knob is not None else m
+        backend = ModelBackend(clone, man["latency_samples"],
                                man.get("extra_delay_samples", 0), mid, man["provenance"])
     else:
         backend = _backend(args)[2]
@@ -325,7 +332,8 @@ def _grid(args, say) -> int:
         from .fit.grid import fit_grid
         res = fit_grid(args.pid, args.knob, budget_s=args.budget, quick=args.quick, progress=say,
                        form=args.form, leave_out=args.leave_out, repeat_from=args.repeat_from,
-                       repeat=args.repeat, init_model=args.init)
+                       repeat=args.repeat, init_model=args.init, window_s=args.window,
+                       pre_emphasis=args.pre_emphasis)
         print(f"model {res.manifest['id']}: mean dev ESR {res.dev_esr:.3e} over the fit settings")
         for label, v in res.dev_by_setting.items():
             note = "  (left out of training)" if label in (args.leave_out or []) else ""
@@ -391,6 +399,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("output", help="written as 32-bit float WAV")
     p.add_argument("--tail", type=float, default=0.0, help="seconds of silence rendered after the input")
     p.add_argument("--block", type=int, default=512)
+    p.add_argument("--knob", type=float, metavar="VALUE",
+                   help="for a model fitted on a settings grid: the knob value to play it at")
     _plugin_args(p)
     p.set_defaults(reuse_settings=True)
 
@@ -462,6 +472,11 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--repeat-from", type=float, metavar="VALUE",
                    help="with --fit: draw settings at or above this knob value more often in training")
     p.add_argument("--repeat", type=int, default=2, help="how many times as often (with --repeat-from)")
+    p.add_argument("--window", type=float, metavar="SECONDS",
+                   help="with --fit: length of each training window (default about 0.085 s); a slow "
+                        "release needs windows longer than it")
+    p.add_argument("--pre-emphasis", type=float, default=0.0, metavar="A",
+                   help="with --fit: weight the treble in half the loss (e[n] - A e[n-1]; 0.85 is usual)")
     p.add_argument("--init", metavar="MODEL", help="with --fit: continue from an earlier model of this grid")
     p.add_argument("--leave-out", nargs="+", metavar="LABEL", default=[],
                    help="with --fit: fit settings to leave out of training and only score on dev "

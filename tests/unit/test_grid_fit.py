@@ -224,3 +224,19 @@ def test_a_newer_test_generation_must_be_newer():
     cap = Capture({"id": "cap_x", "test_generation": 1}, None)
     with pytest.raises(ValueError, match="not newer"):
         new_test_split(cap, None, generation=1)
+
+
+def test_heavy_settings_can_be_drawn_more_often(pts, monkeypatch):
+    pytest.importorskip("torch")
+    from types import SimpleNamespace
+    from lab.fit import grid as gfit
+    opened, said = [], []
+    _fake_grid(monkeypatch, pts, opened)
+    monkeypatch.setattr(gfit, "load_capture", lambda cid: SimpleNamespace(
+        record=records.read_record("captures", cid), measurement=None))
+    monkeypatch.setattr(gfit, "makes_dc", lambda m: False)
+    monkeypatch.setattr("lab.package.save_package", lambda model, capture, config_extra: {"id": "mdl_x"})
+    pid = pts[0].label.split("-")[0]
+    gfit.fit_grid(pid, "drive", budget_s=30, quick=True, pts=pts, repeat_from=60, repeat=3, progress=said.append)
+    # 4 fit settings x 2 training segments, the two from 60 up drawn 3 times
+    assert any("16 training segments" in m for m in said)

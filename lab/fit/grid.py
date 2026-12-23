@@ -49,12 +49,16 @@ def knob_of(pid: str, knob: str, pts, form: str = "inputs") -> dict:
 
 
 def fit_grid(pid: str, knob: str, budget_s: float = 3600.0, quick: bool = False, progress=None,
-             pts=None, form: str = "inputs", leave_out: list[str] | None = None) -> GridFit:
+             pts=None, form: str = "inputs", leave_out: list[str] | None = None,
+             repeat_from: float | None = None, repeat: int = 1, init_model: str | None = None) -> GridFit:
     """`form`: how the model takes the knob (see RecurrentModel). With
     `leave_out`, those fit settings are not trained on but still scored on
     their dev splits: a check of how the model handles settings it never
     heard that touches no held-out setting and no test split. Such a
-    package cannot be examined."""
+    package cannot be examined. With `repeat_from`, settings at or above that
+    knob value are drawn `repeat` times as often in training (where the
+    error is largest). With `init_model`, training continues from an earlier
+    package of the same grid."""
     from ..package import save_package
 
     say = progress or (lambda m: None)
@@ -78,7 +82,20 @@ def fit_grid(pid: str, knob: str, budget_s: float = 3600.0, quick: bool = False,
         raise grids.GridError("leave at least two fit settings to train on")
 
     train = [(x, y, w, scale(p.value)) for p in fit_pts if p.label not in leave_out
-             for x, y, w, _ in view.pairs("train", p.label)]
+             for x, y, w, _ in view.pairs("train", p.label)
+             for _ in range(max(1, int(repeat)) if repeat_from is not None and p.value >= repeat_from else 1)]
+    start = None
+    if init_model:
+        from ..package import load_package
+        man0, start = load_package(init_model)
+        g0 = (man0.get("config") or {}).get("grid") or {}
+        if g0.get("pid") != pid or g0.get("knob") != knob or getattr(start, "knob", None) is None:
+            raise grids.GridError(f"{init_model} is not a model of the {pid} {knob} grid")
+        if (start.knob.get("form", "inputs"), start.knob["low"], start.knob["high"]) != (form, info["low"], info["high"]):
+            raise grids.GridError(f"{init_model} takes the knob differently (form or range)")
+        held = {p.label for p in pts if p.role == "held_out"}
+        if held & {f["label"] for f in g0.get("fit", [])}:
+            raise grids.GridError(f"{init_model} was fitted on a setting that is now held out")
     dev = {p.label: (p.value, [(x, y, w) for x, y, w, _ in view.pairs("dev", p.label)]) for p in fit_pts}
     caps = {p.label: load_capture(p.capture_id) for p in fit_pts}
     first = caps[fit_pts[0].label]
@@ -110,7 +127,7 @@ def fit_grid(pid: str, knob: str, budget_s: float = 3600.0, quick: bool = False,
         limit = left * (FIRST_SHARE if i == 0 and len(rounds) > 1 else 0.95)
         if keep_dc:
             cfg = replace(cfg, dc_block_hz=0.0)
-        init = best[1] if warm and best is not None else None
+        init = best[1] if warm and best is not None else start
         model = rec.fit_recurrent(train, fs, replace(cfg, time_limit_s=max(1.0, limit)), init=init,
                                   progress=say, knob=info)
         mean, by = score(model)
@@ -124,7 +141,8 @@ def fit_grid(pid: str, knob: str, budget_s: float = 3600.0, quick: bool = False,
     grid_info = {"pid": pid, "knob": knob, "form": form,
                  "fit": [{"label": p.label, "value": p.value, "capture_id": caps[p.label].record.get(
                      "parent_capture", p.capture_id)} for p in fit_pts if p.label not in leave_out],
-                 "left_out": leave_out,
+                 "left_out": leave_out, "repeat_from": repeat_from, "repeat": int(repeat),
+                 "init_model": init_model,
                  "held_out": [p.label for p in pts if p.role == "held_out"]}
     fit_info = {"dev_esr_history": history, "dev_esr_by_setting": best[2], "stop_reason": "budget",
                 "budget_exhausted": best[0] > MARGIN * CLONE["esr"]["nonlinear"], "stalled": False, "seconds": round(seconds, 1)}
